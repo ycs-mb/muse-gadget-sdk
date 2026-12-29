@@ -41,10 +41,11 @@ USB = {
     "watcher": CH342,   # the ESP32-S3 on the second port; the Himax camera chip is on the first
     "plus2": CH9102,
     "gotchi": USJ,
+    "gotchi2": USJ,
 }
 # Boards whose console takes Muse's serial commands (tools/muse/chat.py). The
 # Watcher reads them on its CH342 port with MUSE_CONSOLE_UART.
-COMMANDS = ("s3", "s3n", "aipi", "c6", "sticks3", "watcher", "plus2", "gotchi")
+COMMANDS = ("s3", "s3n", "aipi", "c6", "sticks3", "watcher", "plus2", "gotchi", "gotchi2")
 # Bridges that drop bytes when a whole packet arrives at once, so writes to them
 # go 64 bytes at a time at the line rate (paced_esptool.py, chat.Board.write).
 PACED = (CH342,)

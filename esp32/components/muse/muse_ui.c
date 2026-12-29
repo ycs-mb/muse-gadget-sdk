@@ -514,6 +514,7 @@ static void on_speaker_event(lv_event_t *e)
     }
 }
 
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
 /* Touch and hold the home screen to talk, release to send (boards whose keys
  * are volume keys). Watched on the input device, since the avatar and other
  * children take the touch before the face would see it. A hold rather than a
@@ -571,6 +572,7 @@ static void on_touch_talk(lv_event_t *e)
         break;
     }
 }
+#endif
 
 /* Upper left by the status icons, where a thumb finds it without covering the reply. */
 static void build_speaker(lv_obj_t *face, int x, int y)

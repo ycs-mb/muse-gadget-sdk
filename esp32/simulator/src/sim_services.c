@@ -199,6 +199,10 @@ void muse_settings_ui_tick(bool visible)
     (void)visible;
 }
 
+void muse_settings_ui_bench_next(void)
+{
+}
+
 bool muse_settings_ui_in_subpage(void)
 {
     return false;
