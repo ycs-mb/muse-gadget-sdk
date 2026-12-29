@@ -222,7 +222,8 @@ A few things worth knowing:
 - Builds are version `999.0.0`. Over-the-air updates are off by default; the
   boards that run the full on-screen UI turn them on. Change it with
   `CONFIG_HOMEHUB_OTA_ENABLED` in `idf.py menuconfig`, and set a version with
-  `idf.py -DPROJECT_VER=1.0.0 build`.
+  `idf.py -DPROJECT_VER=1.0.0 build`. An update older than the running version
+  is refused, even with `force`; go back to one over USB.
 - Each build keeps its generated settings in its build directory
   (`build/sdkconfig`). If you change `sdkconfig.defaults` or a board file,
   delete the build directory so the change takes effect.

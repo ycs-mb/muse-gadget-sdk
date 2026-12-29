@@ -1354,7 +1354,7 @@ static char *build_register_json(void) {
         cJSON *force_param = cJSON_CreateObject();
         cJSON_AddStringToObject(force_param, "type", "boolean");
         cJSON_AddStringToObject(force_param, "description",
-                                "Install even if the image version is not newer.");
+                                "Reinstall the running version. Older versions are always refused.");
         cJSON_AddItemToObject(ota_optional, "force", force_param);
         add_command(commands, "device.ota",
                     "Download a firmware image from `url` and apply it "
