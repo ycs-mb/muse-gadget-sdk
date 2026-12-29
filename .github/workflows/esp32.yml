@@ -137,6 +137,12 @@ jobs:
           - board: muse-m5stack-stickc-plus2
             target: esp32
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stickc-plus2"
+          - board: muse-cheeko-gotchi
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi"
+          - board: muse-cheeko-gotchi-v2
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2"
     defaults:
       run:
         shell: bash

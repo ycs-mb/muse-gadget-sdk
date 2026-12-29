@@ -60,6 +60,14 @@ menu "Muse"
             depends on IDF_TARGET_ESP32S3
     endchoice
 
+    config MUSE_CHEEKO_GOTCHI_V2
+        bool "CGotchi hardware V2"
+        depends on MUSE_BOARD_CHEEKO_GOTCHI
+        default n
+        help
+            V2 looks like V1 but has other pins and a switched peripheral
+            rail. A V1 build leaves its screen, touch and sound off.
+
     config MUSE_ENABLED
         bool
         default y if !MUSE_BOARD_NONE

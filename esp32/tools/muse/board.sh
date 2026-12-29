@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Build or flash Home Link for one board:
-#   tools/muse/board.sh build|flash <s3|s3n|aipi|c6|watcher|sticks3|plus2|gotchi> [serial|port]
+#   tools/muse/board.sh build|flash <s3|s3n|aipi|c6|watcher|sticks3|plus2|gotchi|gotchi2> [serial|port]
 # Build log: /tmp/muse_build_<board>.log. flash finds the board's port by its
 # USB device (tools/muse/ports.py); with several of a kind attached, pass the
 # one's USB serial number (the MAC on native USB) or its port. Flashing from a
@@ -23,7 +23,7 @@
 # flashes in build-muse-<profile>-bench/, so neither build's sdkconfig hides
 # the other's.
 set -uo pipefail
-cmd=${1:?build|flash}; board=${2:?s3|s3n|aipi|c6|watcher|sticks3|plus2|gotchi}
+cmd=${1:?build|flash}; board=${2:?s3|s3n|aipi|c6|watcher|sticks3|plus2|gotchi|gotchi2}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 case $board in
     s3)      profile=waveshare-s3-175c;    target=esp32s3 ;;
@@ -37,6 +37,8 @@ case $board in
     # Its CH9102 USB-UART bridge drops out above 230400 baud.
     plus2)   profile=m5stack-stickc-plus2; target=esp32; baud=230400 ;;
     gotchi)  profile=cheeko-gotchi;        target=esp32s3 ;;
+    # Hardware V2: the V1 overlay, then what differs.
+    gotchi2) profile=cheeko-gotchi-v2;     target=esp32s3; base=cheeko-gotchi ;;
     *) echo "unknown board $board"; exit 2 ;;
 esac
 baud=${baud:-460800}
@@ -50,7 +52,7 @@ fi
 command -v idf.py >/dev/null 2>&1 || { echo "idf.py not found; activate ESP-IDF v6.0.1 first" >&2; exit 1; }
 cd "$root"
 B=build-muse-$profile
-defaults="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-$profile"
+defaults="sdkconfig.defaults;devices/sdkconfig.muse;${base:+devices/sdkconfig.muse-$base;}devices/sdkconfig.muse-$profile"
 if [ -n "${MUSE_BENCH:-}" ]; then
     B=$B-bench; defaults="$defaults;devices/sdkconfig.muse-bench"
 fi

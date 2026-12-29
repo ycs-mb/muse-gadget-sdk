@@ -26,6 +26,7 @@
  */
 #include <stdlib.h>
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/ledc.h"
@@ -57,7 +58,6 @@ static const char *TAG = "board";
 #define LCD_MOSI GPIO_NUM_10
 #define LCD_CS GPIO_NUM_14
 #define LCD_DC GPIO_NUM_8
-#define LCD_RST GPIO_NUM_17        /* also the CST810's only reset line */
 #define LCD_BL GPIO_NUM_13         /* active high */
 #define DRAW_BUF_LINES 40
 
@@ -71,26 +71,58 @@ static const char *TAG = "board";
 #define I2S_WS GPIO_NUM_16
 #define I2S_DOUT GPIO_NUM_6        /* to the ES8311 */
 #define I2S_DIN GPIO_NUM_7         /* from the ES7210 */
-#define PA_EN GPIO_NUM_4           /* NS4150B, active high */
 
-#define VOL_UP_GPIO GPIO_NUM_40    /* Vol+, active low */
 #define VOL_DOWN_GPIO GPIO_NUM_39  /* Vol-, active low */
+
+/* V2 looks the same but moves these pins and puts the screen, touch and codecs
+ * behind a switched rail. Its pins are read out of the vendor's V2 firmware
+ * (Cgotchi repo, tools/app_site/private/firmware/v2-micropixel.bin, 0.9.8). */
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+#define PERIPH_EN GPIO_NUM_45      /* high powers the screen, touch and codecs */
+#define BT_CHIP_EN GPIO_NUM_4      /* a separate Bluetooth chip, unused; low is off */
+#define LCD_RST GPIO_NUM_18        /* also the CST810's only reset line */
+#define PA_EN GPIO_NUM_38          /* amplifier, active high */
+#define VOL_UP_GPIO GPIO_NUM_0     /* Vol+, active low */
+#define AUX_GPIO GPIO_NUM_1        /* middle key, active high */
+#else
+#define LCD_RST GPIO_NUM_17        /* also the CST810's only reset line */
+#define PA_EN GPIO_NUM_4           /* NS4150B, active high */
+#define VOL_UP_GPIO GPIO_NUM_40    /* Vol+, active low */
 #define AUX_GPIO GPIO_NUM_3        /* middle key, also powers the board on; active high */
 #define POWER_OFF GPIO_NUM_2       /* high cuts the power on battery */
+#endif
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_tp;
 static esp_lcd_panel_handle_t s_panel;
 static muse_gpio_button_t s_vol_up, s_vol_down, s_aux;
 
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+/* Drives a power switch and holds it, so light sleep doesn't drop it. */
+static esp_err_t power_switch(gpio_num_t pin, int level)
+{
+    const gpio_config_t cfg = { .pin_bit_mask = 1ULL << pin, .mode = GPIO_MODE_OUTPUT };
+    ESP_RETURN_ON_ERROR(gpio_hold_dis(pin), TAG, "power switch release");
+    ESP_RETURN_ON_ERROR(gpio_set_level(pin, level), TAG, "power switch level");
+    ESP_RETURN_ON_ERROR(gpio_config(&cfg), TAG, "power switch pin");
+    return gpio_hold_en(pin);
+}
+#endif
+
 static esp_err_t init(void)
 {
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+    ESP_RETURN_ON_ERROR(power_switch(BT_CHIP_EN, 0), TAG, "bluetooth chip off");
+    ESP_RETURN_ON_ERROR(power_switch(PERIPH_EN, 1), TAG, "peripheral power");
+    vTaskDelay(pdMS_TO_TICKS(150));   /* as the vendor waits, before any I2C */
+#else
     /* Low before anything else, or the board can switch itself off. Held,
      * since light sleep powers down the RTC pad registers. */
     rtc_gpio_init(POWER_OFF);
     rtc_gpio_set_direction(POWER_OFF, RTC_GPIO_MODE_OUTPUT_ONLY);
     rtc_gpio_set_level(POWER_OFF, 0);
     rtc_gpio_hold_en(POWER_OFF);
+#endif
 
     const i2c_master_bus_config_t i2c_cfg = {
         .i2c_port = I2C_NUM_0,
@@ -496,17 +528,23 @@ static esp_err_t power_off(void)
 {
     set_brightness(0);
     esp_lcd_panel_disp_on_off(s_panel, false);
-    /* Releasing the latch cuts the battery once the key is up; it has to stay
-     * high for about 2.8 s. On USB the rail stays up, so deep sleep follows,
-     * and the middle key wakes it. */
     while (gpio_get_level(AUX_GPIO) == 1) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+    /* The vendor firmware has no power latch here, so switch the peripherals
+     * off and sleep; the middle key wakes it. */
+    ESP_RETURN_ON_ERROR(power_switch(PERIPH_EN, 0), TAG, "peripheral power off");
+#else
+    /* Releasing the latch cuts the battery once the key is up; it has to stay
+     * high for about 2.8 s. On USB the rail stays up, so deep sleep follows,
+     * and the middle key wakes it. */
     rtc_gpio_hold_dis(POWER_OFF);
     rtc_gpio_set_level(POWER_OFF, 1);
     vTaskDelay(pdMS_TO_TICKS(3000));
     rtc_gpio_set_level(POWER_OFF, 0);
     rtc_gpio_hold_en(POWER_OFF);
+#endif
     esp_sleep_enable_ext0_wakeup(AUX_GPIO, 1);
     esp_deep_sleep_start();
     return ESP_FAIL;
