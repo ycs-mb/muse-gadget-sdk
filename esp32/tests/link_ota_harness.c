@@ -41,6 +41,8 @@ static void on_result(const ota_event_t *event, void *user) {
 
 #if CONFIG_HOMEHUB_OTA_ENABLED
 #include "esp_https_ota.h"
+#include "esp_netif.h"
+#include "lwip/dns.h"
 #include "freertos/task.h"
 #if CONFIG_SPIRAM_XIP_FROM_PSRAM
 #include "freertos/idf_additions.h"
@@ -54,6 +56,9 @@ static void *pending_arg;
 static int starts, downloads, finishes, aborts, reboots, installs;
 static bool on_internal_stack;
 static esp_err_t finish_result;
+static int bad_connects, lookups;   // failed connections to come, and cache clears
+static esp_err_t begin_error;
+static bool on_tcpip_thread;
 
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
                        unsigned stack_depth, void *params,
@@ -115,8 +120,24 @@ esp_err_t esp_https_ota_begin(const esp_https_ota_config_t *config,
     assert(!on_internal_stack);
     assert(strcmp(config->http_config->url, "https://example.com/update.bin") == 0);
     starts++;
+    if (bad_connects) {
+        bad_connects--;
+        return begin_error;
+    }
     *handle = &incoming;
     return ESP_OK;
+}
+
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx) {
+    on_tcpip_thread = true;
+    esp_err_t err = fn(ctx);
+    on_tcpip_thread = false;
+    return err;
+}
+
+void dns_clear_cache(void) {
+    assert(on_tcpip_thread);
+    lookups++;
 }
 
 esp_err_t esp_https_ota_get_img_desc(esp_https_ota_handle_t handle,
@@ -169,6 +190,22 @@ static void attempt(const char *version, bool force, ota_result_t expected) {
     assert(aborts == (expected == OTA_RESULT_SKIPPED));
     assert(reboots == (expected == OTA_RESULT_APPLIED));
 }
+
+// Each failed connection must be followed by a fresh lookup, up to a limit.
+static void connect_attempt(esp_err_t error, int failures, int expected_starts,
+                            ota_result_t expected) {
+    begin_error = error;
+    bad_connects = failures;
+    starts = lookups = callbacks = reboots = 0;
+    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    TaskFunction_t task = pending_task;
+    pending_task = NULL;
+    task(pending_arg);
+    bad_connects = 0;
+    assert(callbacks == 1 && last_result == expected);
+    assert(starts == expected_starts && lookups == expected_starts - 1);
+    assert(reboots == (expected == OTA_RESULT_APPLIED));
+}
 #endif
 
 int main(void) {
@@ -197,6 +234,10 @@ int main(void) {
     assert(!pending_task && callbacks == 1 && last_result == OTA_RESULT_FAILED);
     first(pending_arg);
     assert(callbacks == 2 && last_result == OTA_RESULT_SKIPPED);
+    snprintf(incoming.version, sizeof(incoming.version), "1000.0.0");
+    connect_attempt(ESP_ERR_HTTP_CONNECT, 3, 4, OTA_RESULT_APPLIED);
+    connect_attempt(ESP_ERR_HTTP_CONNECT, 9, 4, OTA_RESULT_FAILED);
+    connect_attempt(ESP_FAIL, 1, 1, OTA_RESULT_FAILED);   // not a connection problem
     finish_result = ESP_FAIL;
     attempt("1000.0.0", false, OTA_RESULT_FAILED);
 #else
