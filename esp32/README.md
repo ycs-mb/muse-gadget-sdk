@@ -211,7 +211,8 @@ A few things worth knowing:
 
 - Your SDK token ships inside the firmware, so treat it as an identifier
   rather than a password. If it leaks, revoke it on gadgets.muse.ai, generate
-  a new one, and rebuild.
+  a new one, and rebuild. The first start also saves it on the device, where
+  it survives unpairing, so an update built without a token keeps working.
 - **We strongly recommend enabling NVS encryption** if your board supports it.
   NVS stores Wi-Fi credentials and device tokens in flash; without encryption,
   anyone with physical access to the board can read them. Enable it with
