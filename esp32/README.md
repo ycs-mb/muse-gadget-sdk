@@ -229,6 +229,10 @@ A few things worth knowing:
   delete the build directory so the change takes effect.
 - Builds are signed with the included development key and never turn on
   Secure Boot, so you can reflash your board as often as you like.
+- CGotchi V2 releases are signed with a private key instead. Pushing a tag such
+  as `gotchi2-v999.1.0` builds one, which is signed and published once its
+  reviewer approves it on GitHub
+  ([`gotchi2-release.yml`](../.github/workflows/gotchi2-release.yml)).
 
 ## Tests
 
