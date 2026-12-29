@@ -27,6 +27,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
+#if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+#include "freertos/idf_additions.h"
+#endif
 #include "lwip/netif.h"
 #include "lwip/netifapi.h"
 #include "lwip/pbuf.h"
@@ -295,11 +298,20 @@ bool tunnel_netif_start(const ip4_addr_t *ip,
         tx_item_t *p = &s_tx_slots[i];
         xQueueSend(s_tx_free_queue, &p, 0);
     }
-    if (!s_tx_task
-        && xTaskCreate(tx_task, "tun_tx", TX_TASK_STACK, NULL, TX_TASK_PRIO,
-                       &s_tx_task) != pdPASS) {
-        ESP_LOGE(TAG, "xTaskCreate failed");
-        return false;
+    if (!s_tx_task) {
+        // With PSRAM the stack goes there too (this task never touches flash):
+        // a display and audio can leave no 4 KB block of internal RAM by now.
+#if CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM
+        BaseType_t created = xTaskCreateWithCaps(tx_task, "tun_tx", TX_TASK_STACK, NULL,
+                                                 TX_TASK_PRIO, &s_tx_task, MALLOC_CAP_SPIRAM);
+#else
+        BaseType_t created = xTaskCreate(tx_task, "tun_tx", TX_TASK_STACK, NULL,
+                                         TX_TASK_PRIO, &s_tx_task);
+#endif
+        if (created != pdPASS) {
+            ESP_LOGE(TAG, "xTaskCreate failed");
+            return false;
+        }
     }
 
     err_t err = netifapi_netif_add(&s_netif, ip, netmask, gw,

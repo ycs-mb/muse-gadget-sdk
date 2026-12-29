@@ -84,6 +84,29 @@ class LinkBleLifecycleContractTest(unittest.TestCase):
         self.assertIn("LED_STATE_BLE_ADVERTISING", enter_adv)
         self.assertNotIn("setup_window_timeout_task", source)
 
+    def test_on_demand_ble_restarts_into_one_boot_with_it(self) -> None:
+        source = APP_C.read_text()
+        boot = _function_body(source, "void app_run(")
+        paired = boot[boot.index("BLE setup disabled; long-press") :]
+        guard = paired.index("if (muse_settings_saved_ble_on())")
+        self.assertLess(paired.index("#if CONFIG_MUSE_BLE_ON_DEMAND"), guard)
+        self.assertLess(guard, paired.index("start_ble_setup_server_if_needed()"))
+
+        companion = _function_body(source, "void app_ble_companion_set(")
+        # An unpaired device already has BLE, and must not restart for it.
+        condition = "if (advertise && !s_ble_started && config_setup_complete())"
+        self.assertLess(companion.index(condition), companion.index("esp_restart()"))
+        self.assertLess(companion.index("esp_restart()"),
+                        companion.index("start_ble_setup_server_if_needed()"))
+
+        # Or it would restart again: a boot without BLE clears the switch.
+        keeper = _function_body((ROOT / "main" / "muse_glue.c").read_text(),
+                                "static void keeper_task(")
+        self.assertLess(keeper.index("muse_settings_ble_off_at_restart()"),
+                        keeper.index("app_ble_companion_set("))
+        self.assertLess(keeper.index("muse_settings_set_ble_on(false)"),
+                        keeper.index("app_ble_companion_set("))
+
     def test_successful_setup_marks_complete_and_stops_ble(self) -> None:
         source = APP_C.read_text()
         dispatch = _function_body(BLE_SERVER_C.read_text(), "static void dispatch_command_ex(")

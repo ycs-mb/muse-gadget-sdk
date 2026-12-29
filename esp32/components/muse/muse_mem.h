@@ -31,6 +31,17 @@
 #define MUSE_LOW_MEM 1
 #endif
 
+/*
+ * Stacks of tasks that read or write flash (NVS). They can be in PSRAM only
+ * where code and rodata run from it, which leaves the cache on meanwhile, and
+ * never for a task that maps flash (esp_ota_*, esp_partition_mmap).
+ */
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+#define MUSE_FLASH_STACK_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#else
+#define MUSE_FLASH_STACK_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#endif
+
 /* Core for audio work: the second core when there is one. */
 #if CONFIG_FREERTOS_UNICORE
 #define MUSE_AUDIO_CORE 0

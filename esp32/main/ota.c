@@ -43,6 +43,9 @@ bool ota_is_enabled(void) {
 #include "esp_crt_bundle.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+#include "freertos/idf_additions.h"
+#endif
 
 static const char *TAG = "link.ota";
 
@@ -51,6 +54,14 @@ static const char *TAG = "link.ota";
 #define OTA_HTTP_TX_BUFFER_BYTES   4096
 #define OTA_USER_AGENT_BYTES       64
 
+// The TLS handshake needs a big stack, and with the UI, Wi-Fi and the control
+// session up no 16 KB block of internal RAM is left. Where code and rodata run
+// from PSRAM, that stack can be there too. Mapping flash still needs an internal
+// stack (ESP-IDF asserts it), which writing an app slot does at both ends
+// (otadata, then the image check), so the install gets a small one of its own,
+// held from boot.
+#define OTA_TASK_STACK             16384
+#define OTA_INSTALL_STACK          8192
 
 typedef struct {
     char *url;
@@ -159,6 +170,71 @@ static void log_request_headers(const char *phase, const char *method,
 }
 #endif
 
+// Downloads the rest of the image, checks it and makes it the next to boot. Ends
+// the handle either way; on failure `msg` says what went wrong.
+static esp_err_t install(esp_https_ota_handle_t handle, char *msg, size_t msg_len) {
+    esp_err_t err;
+    while ((err = esp_https_ota_perform(handle)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
+        // streaming; yield briefly between reads
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (err != ESP_OK) {
+        snprintf(msg, msg_len, "download failed: %s", esp_err_to_name(err));
+        esp_https_ota_abort(handle);
+        return err;
+    }
+    if (!esp_https_ota_is_complete_data_received(handle)) {
+        snprintf(msg, msg_len, "incomplete image received");
+        esp_https_ota_abort(handle);
+        return ESP_FAIL;
+    }
+    // finish() validates SHA-256 + signature (when enabled) and sets the boot
+    // partition. Do NOT abort after calling finish.
+    err = esp_https_ota_finish(handle);
+    if (err != ESP_OK) {
+        snprintf(msg, msg_len, "verify/finish failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+typedef struct {
+    esp_https_ota_handle_t handle;
+    char *msg;
+    size_t msg_len;
+    esp_err_t err;
+    TaskHandle_t waiter;
+} install_args_t;
+
+static void install_task(void *arg) {
+    install_args_t *a = (install_args_t *)arg;
+    a->err = install(a->handle, a->msg, a->msg_len);
+    stack_monitor_record(NULL);
+    xTaskNotifyGive(a->waiter);
+    vTaskSuspend(NULL);   // run_install() deletes it
+}
+
+static esp_err_t run_install(esp_https_ota_handle_t handle, char *msg, size_t msg_len) {
+    // Internal RAM: only EXT_RAM_BSS_ATTR data goes to PSRAM. s_busy keeps this
+    // to one install at a time.
+    static StackType_t s_stack[OTA_INSTALL_STACK];
+    static StaticTask_t s_tcb;
+    install_args_t args = {
+        .handle = handle, .msg = msg, .msg_len = msg_len,
+        .err = ESP_FAIL, .waiter = xTaskGetCurrentTaskHandle(),
+    };
+    TaskHandle_t task = xTaskCreateStatic(install_task, "ota_install", OTA_INSTALL_STACK,
+                                          &args, 5, s_stack, &s_tcb);
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // Off its stack before that is used again.
+    while (eTaskGetState(task) != eSuspended) vTaskDelay(1);
+    vTaskDelete(task);
+    return args.err;
+}
+#else
+#define run_install install
+#endif
+
 // Streaming OTA on a dedicated task (callers are often on the WS event-handler
 // or BLE-host thread, which must not block). Reads the incoming descriptor,
 // applies the version gate, then downloads/verifies/installs and reboots.
@@ -230,31 +306,9 @@ static void ota_task(void *arg) {
         goto done;
     }
 
-    while ((err = esp_https_ota_perform(handle)) == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
-        // streaming; yield briefly between reads
-        vTaskDelay(pdMS_TO_TICKS(1));
-    }
+    char msg[96];
+    err = run_install(handle, msg, sizeof(msg));
     if (err != ESP_OK) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "download failed: %s", esp_err_to_name(err));
-        ESP_LOGE(TAG, "%s", msg);
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_FAILED, msg, new_version, running);
-        goto done;
-    }
-    if (!esp_https_ota_is_complete_data_received(handle)) {
-        ESP_LOGE(TAG, "incomplete image received");
-        esp_https_ota_abort(handle);
-        emit(ctx, OTA_RESULT_FAILED, "incomplete image received", new_version, running);
-        goto done;
-    }
-
-    // finish() validates SHA-256 + signature (when enabled) and sets the boot
-    // partition. Do NOT abort after calling finish.
-    err = esp_https_ota_finish(handle);
-    if (err != ESP_OK) {
-        char msg[96];
-        snprintf(msg, sizeof(msg), "verify/finish failed: %s", esp_err_to_name(err));
         ESP_LOGE(TAG, "%s", msg);
         emit(ctx, OTA_RESULT_FAILED, msg, new_version, running);
         goto done;
@@ -272,7 +326,11 @@ done:
     free(ctx);
     atomic_flag_clear(&s_busy);
     stack_monitor_record(NULL);
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+    vTaskDeleteWithCaps(NULL);
+#else
     vTaskDelete(NULL);
+#endif
 }
 
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
@@ -305,8 +363,13 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
         }
         return;
     }
-    // 8 KB stack: TLS handshake + flash writes during the OTA download.
-    if (xTaskCreate(ota_task, "ota", 16384, ctx, 5, NULL) != pdPASS) {
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+    BaseType_t created = xTaskCreateWithCaps(ota_task, "ota", OTA_TASK_STACK, ctx, 5, NULL,
+                                             MALLOC_CAP_SPIRAM);
+#else
+    BaseType_t created = xTaskCreate(ota_task, "ota", OTA_TASK_STACK, ctx, 5, NULL);
+#endif
+    if (created != pdPASS) {
         ESP_LOGE(TAG, "could not start OTA task");
         atomic_flag_clear(&s_busy);
         free(ctx->url);

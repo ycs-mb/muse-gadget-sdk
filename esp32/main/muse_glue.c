@@ -26,6 +26,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 #include "app.h"
@@ -51,6 +52,12 @@ static const char *TAG = "link.muse";
 #define BIT_LINK        BIT1    // boot connect done: Muse may use the radios
 #define BIT_MUSE        BIT2    // Muse settings loaded
 
+#if CONFIG_MUSE_BLE_ON_DEMAND
+#define BLE_ON_DEMAND 1
+#else
+#define BLE_ON_DEMAND 0
+#endif
+
 #define KEEP_WIFI       BIT0    // wifi on/off or network changed
 #define KEEP_BLE        BIT1    // phone setup setting changed
 #define KEEP_SAVE       BIT2    // remember s_ssid/s_pass first
@@ -74,8 +81,9 @@ _Static_assert(MUSE_WIFI_SAVED_MAX >= WIFI_KNOWN_MAX, "room for every saved netw
 static EventGroupHandle_t s_ready;
 static TaskHandle_t s_keeper;
 
-// Link config lives in NVS, which tasks with PSRAM stacks must not touch, so
-// Muse reads these copies and the keeper task does the flash I/O.
+// Link config lives in NVS, which tasks with PSRAM stacks must not touch unless
+// code runs from PSRAM too (MUSE_FLASH_STACK_CAPS), so Muse reads these copies
+// and the keeper task does the flash I/O.
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_ssid[MUSE_SSID_MAX + 1];      // the first saved network
 static char s_pass[MUSE_PASS_MAX + 1];
@@ -508,8 +516,14 @@ static void keeper_task(void *arg) {
     if (setup_done && muse_settings_ble_on()) {
         // Registered devices boot with the phone companion off; the settings
         // switch turns it on until the next restart.
-        ESP_LOGI(TAG, "registered; phone setup BLE off at boot");
-        muse_settings_set_ble_on(false);
+        // With MUSE_BLE_ON_DEMAND that switch restarted the device for this boot.
+        if (BLE_ON_DEMAND && ble_server_is_started()) {
+            ESP_LOGI(TAG, "phone setup BLE on until the next restart");
+            muse_settings_ble_off_at_restart();
+        } else {
+            ESP_LOGI(TAG, "registered; phone setup BLE off at boot");
+            muse_settings_set_ble_on(false);
+        }
     }
     stack_monitor_t stack = STACK_MONITOR_INIT;
 
@@ -660,7 +674,8 @@ void muse_glue_start(void) {
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
     if (xTaskCreatePinnedToCore(boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS
-        || xTaskCreate(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper) != pdPASS) {
+        || xTaskCreateWithCaps(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper,
+                               MUSE_FLASH_STACK_CAPS) != pdPASS) {
         ESP_LOGE(TAG, "failed to start Muse tasks");
     }
 }
