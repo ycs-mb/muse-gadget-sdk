@@ -1,0 +1,185 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Signed CGotchi V2 releases, installed over the air. Push a tag such as
+# gotchi2-v999.1.0 from cgotchi-muse to start one.
+#
+# Only the sign job can read FIRMWARE_SIGNING_KEY. It is a secret of the
+# firmware-release environment, which waits for a required reviewer. Set that
+# reviewer up before adding the secret: GitHub creates a missing environment
+# without any protection. Pull requests only test the build, with a throwaway key.
+name: CGotchi V2 release
+
+on:
+  push:
+    tags: ['gotchi2-v*']
+  pull_request:
+    paths:
+      - .github/workflows/gotchi2-release.yml
+      - esp32/devices/sdkconfig.muse-cheeko-gotchi-v2-release
+      - esp32/tools/muse/sign_release.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # 999.x stays above ordinary firmware versions. Everyday builds are 999.0.0.
+      - name: Read the version from the tag
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=999.0.1
+          if [ "$EVENT" = push ]; then
+            version=${TAG#gotchi2-v}
+            [[ $version =~ ^999\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$ && $version != 999.0.0 ]] ||
+              { echo "::error::Tag must look like gotchi2-v999.1.0"; exit 1; }
+            git merge-base --is-ancestor HEAD origin/cgotchi-muse ||
+              { echo "::error::The tagged commit is not on cgotchi-muse"; exit 1; }
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build without a signature
+    needs: version
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: esp32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build
+        env:
+          DEFAULTS: sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2;devices/sdkconfig.muse-cheeko-gotchi-v2-release
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build -DIDF_TARGET=esp32s3 -DSDKCONFIG=build/sdkconfig \
+            -DSDKCONFIG_DEFAULTS="$DEFAULTS" -DPROJECT_VER="$VERSION" build
+
+      - name: Check the settings
+        run: |
+          for line in 'CONFIG_GADGET_SDK_TOKEN=""' \
+                      'CONFIG_MUSE_CHEEKO_GOTCHI_V2=y' \
+                      'CONFIG_HOMEHUB_OTA_ENABLED=y' \
+                      'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' \
+                      'CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y' \
+                      '# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set'; do
+            grep -qxF "$line" build/sdkconfig || { echo "::error::Missing from sdkconfig: $line"; exit 1; }
+          done
+
+      # Runs the same signing step as a release, so a problem shows up here first.
+      - name: Test signing with a throwaway key
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          python -m espsecure generate-signing-key --version 2 --scheme rsa3072 /tmp/throwaway.pem
+          FIRMWARE_SIGNING_KEY="$(cat /tmp/throwaway.pem)" python tools/muse/sign_release.py \
+            --version "$VERSION" build/muse-gadget.bin /tmp/test-signed.bin
+          # The signature adds a sector, so check the signed size too: app slots are 4 MB.
+          [ "$(stat -c %s /tmp/test-signed.bin)" -le $((4 * 1024 * 1024)) ]
+
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned
+          path: esp32/build/muse-gadget.bin
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    name: Sign after approval
+    if: github.event_name == 'push'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    environment: firmware-release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned
+          path: unsigned
+
+      - name: Sign
+        shell: bash
+        env:
+          FIRMWARE_SIGNING_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          python esp32/tools/muse/sign_release.py --version "$VERSION" \
+            unsigned/muse-gadget.bin "gotchi2-$VERSION.bin" | tee signature.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed
+          path: |
+            gotchi2-*.bin
+            signature.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  # Separate from signing, so no job has both the key and write access.
+  publish:
+    name: Publish
+    needs: [version, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signed
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          {
+            echo 'Over-the-air update for CGotchi hardware V2. It holds no Muse SDK token: the device keeps its own.'
+            echo
+            echo '```'
+            grep -E '^(version|image SHA-256|public key):' signature.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --verify-tag --title "CGotchi V2 $VERSION" \
+            --notes-file notes.md "gotchi2-$VERSION.bin"
