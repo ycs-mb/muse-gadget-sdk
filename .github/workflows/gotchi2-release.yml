@@ -94,6 +94,7 @@ jobs:
           for line in 'CONFIG_GADGET_SDK_TOKEN=""' \
                       'CONFIG_MUSE_CHEEKO_GOTCHI_V2=y' \
                       'CONFIG_HOMEHUB_OTA_ENABLED=y' \
+                      "CONFIG_HOMEHUB_OTA_RELEASE_URL=\"https://github.com/$GITHUB_REPOSITORY/releases/latest/download/gotchi2.bin\"" \
                       'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' \
                       'CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y' \
                       '# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set'; do
@@ -144,13 +145,13 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
           python esp32/tools/muse/sign_release.py --version "$VERSION" \
-            unsigned/muse-gadget.bin "gotchi2-$VERSION.bin" | tee signature.txt
+            unsigned/muse-gadget.bin gotchi2.bin | tee signature.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signed
           path: |
-            gotchi2-*.bin
+            gotchi2.bin
             signature.txt
           if-no-files-found: error
           retention-days: 30
@@ -181,5 +182,6 @@ jobs:
             grep -E '^(version|image SHA-256|public key):' signature.txt
             echo '```'
           } > notes.md
-          gh release create "$TAG" --verify-tag --title "CGotchi V2 $VERSION" \
-            --notes-file notes.md "gotchi2-$VERSION.bin"
+          # Devices fetch gotchi2.bin from the latest release, so keep the name.
+          gh release create "$TAG" --verify-tag --latest --title "CGotchi V2 $VERSION" \
+            --notes-file notes.md gotchi2.bin

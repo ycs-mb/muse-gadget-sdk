@@ -136,6 +136,24 @@ void muse_link_ble_apply(void)
     }
 }
 
+muse_update_state_t muse_link_update_state(void)
+{
+    return s_ops && s_ops->update_state ? s_ops->update_state() : MUSE_UPDATE_UNAVAILABLE;
+}
+
+void muse_link_update_start(void)
+{
+    if (s_ops && s_ops->update_start) {
+        s_ops->update_start();
+    }
+}
+
+bool muse_link_updating(void)
+{
+    muse_update_state_t u = muse_link_update_state();
+    return u == MUSE_UPDATE_RUNNING || u == MUSE_UPDATE_INSTALLED;
+}
+
 /* ---- muse_wifi.h, backed by Link's wifi_mgr ---- */
 
 esp_err_t muse_wifi_start(void)

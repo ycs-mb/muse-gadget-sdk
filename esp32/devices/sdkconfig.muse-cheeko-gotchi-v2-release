@@ -17,5 +17,6 @@
 # the release key, not the public dev key, signs the image. The build leaves it
 # unsigned; tools/muse/sign_release.py signs it once the release is approved.
 CONFIG_HOMEHUB_OTA_ENABLED=y
+CONFIG_HOMEHUB_OTA_RELEASE_URL="https://github.com/ycs-mb/muse-gadget-sdk/releases/latest/download/gotchi2.bin"
 CONFIG_HOMEHUB_DEV_BUILD=n
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n

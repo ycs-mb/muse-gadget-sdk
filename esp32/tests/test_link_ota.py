@@ -42,7 +42,7 @@ def function_source(source: str, signature: str) -> str:
 
 
 class LinkOtaTest(unittest.TestCase):
-    def compile_and_run(self, sources: list[Path], include: Path) -> str:
+    def compile_and_run(self, sources: list[Path], include: Path, *more: Path) -> str:
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
             self.skipTest("C compiler unavailable")
@@ -51,7 +51,7 @@ class LinkOtaTest(unittest.TestCase):
             [*compiler, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
              "-DLINK_FAKE_CUSTOM_TASKS=1",
              "-I", str(include), "-I", str(ROOT / "tests/link_fakes"),
-             "-I", str(ROOT / "main"), *map(str, sources), "-o", str(binary)],
+             "-I", str(ROOT / "main"), *(f"-I{path}" for path in more), *map(str, sources), "-o", str(binary)],
             capture_output=True, text=True,
         )
         self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
@@ -139,6 +139,58 @@ int main(void) {
 }
 ''')
             self.compile_and_run([source, ROOT / "main/ota.c"], tmp)
+
+    def test_update_page_installs_the_release_url(self) -> None:
+        glue = (ROOT / "main/muse_glue.c").read_text()
+        functions = "\n".join(function_source(glue, signature) for signature in (
+            "static void on_update_result(",
+            "static muse_update_state_t op_update_state(",
+            "static void op_update_start(",
+        ))
+        for url in ("", "https://example.com/latest.bin"):
+            with self.subTest(url=url), tempfile.TemporaryDirectory() as name:
+                source = Path(name) / "update.c"
+                source.write_text('''
+#include <assert.h>
+#include <stdatomic.h>
+#include <string.h>
+#include "ota.h"
+#include "muse_link.h"
+#define CONFIG_HOMEHUB_OTA_RELEASE_URL "''' + url + '''"
+static _Atomic muse_update_state_t s_update = MUSE_UPDATE_IDLE;
+static int starts;
+static ota_status_cb finish;
+void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
+    (void)user;
+    assert(strcmp(url, "https://example.com/latest.bin") == 0 && !force);
+    starts++;
+    finish = cb;
+}
+''' + functions + '''
+int main(void) {
+    op_update_start();
+    if (!CONFIG_HOMEHUB_OTA_RELEASE_URL[0]) {
+        assert(!starts && op_update_state() == MUSE_UPDATE_UNAVAILABLE);
+        return 0;
+    }
+    op_update_start();   // a second tap while it runs
+    assert(starts == 1 && op_update_state() == MUSE_UPDATE_RUNNING);
+    ota_event_t ev = { .result = OTA_RESULT_FAILED };
+    finish(&ev, NULL);
+    assert(op_update_state() == MUSE_UPDATE_FAILED);
+    op_update_start();   // a failure can be retried
+    ev.result = OTA_RESULT_SKIPPED;
+    finish(&ev, NULL);
+    assert(starts == 2 && op_update_state() == MUSE_UPDATE_NONE_NEWER);
+    op_update_start();
+    ev.result = OTA_RESULT_APPLIED;
+    finish(&ev, NULL);
+    op_update_start();   // restarting
+    assert(starts == 3 && op_update_state() == MUSE_UPDATE_INSTALLED);
+    return 0;
+}
+''')
+                self.compile_and_run([source], Path(name), ROOT / "components/muse", ROOT / "simulator/compat")
 
     def test_registration_only_advertises_enabled_ota(self) -> None:
         noise = (ROOT / "main/noise_control.cpp").read_text()

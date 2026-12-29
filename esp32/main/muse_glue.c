@@ -16,6 +16,7 @@
 
 #include "muse_glue.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,6 +33,7 @@
 #include "config_store.h"
 #include "identity.h"
 #include "noise_control.h"
+#include "ota.h"
 #include "stack_monitor.h"
 #include "wifi_known.h"
 #include "wifi_mgr.h"
@@ -379,6 +381,32 @@ static void op_reset_setup(void) {
     app_reset_setup_async();
 }
 
+// ---- Update -------------------------------------------------------------------
+
+#if CONFIG_HOMEHUB_OTA_ENABLED
+static _Atomic muse_update_state_t s_update = MUSE_UPDATE_IDLE;
+
+static void on_update_result(const ota_event_t *ev, void *user) {
+    (void)user;
+    s_update = ev->result == OTA_RESULT_APPLIED   ? MUSE_UPDATE_INSTALLED
+               : ev->result == OTA_RESULT_SKIPPED ? MUSE_UPDATE_NONE_NEWER
+                                                  : MUSE_UPDATE_FAILED;
+}
+
+static muse_update_state_t op_update_state(void) {
+    return CONFIG_HOMEHUB_OTA_RELEASE_URL[0] ? s_update : MUSE_UPDATE_UNAVAILABLE;
+}
+
+static void op_update_start(void) {
+    if (!CONFIG_HOMEHUB_OTA_RELEASE_URL[0] || s_update == MUSE_UPDATE_RUNNING
+        || s_update == MUSE_UPDATE_INSTALLED) {
+        return;
+    }
+    s_update = MUSE_UPDATE_RUNNING;
+    ota_start(CONFIG_HOMEHUB_OTA_RELEASE_URL, false, on_update_result, NULL);
+}
+#endif
+
 static const muse_link_ops_t s_ops = {
     .wifi_status = op_wifi_status,
     .wifi_apply = op_wifi_apply,
@@ -401,6 +429,10 @@ static const muse_link_ops_t s_ops = {
     .wifi_nap = op_wifi_nap,
     .wifi_saved = op_wifi_saved,
     .wifi_forget = op_wifi_forget,
+#if CONFIG_HOMEHUB_OTA_ENABLED
+    .update_state = op_update_state,
+    .update_start = op_update_start,
+#endif
 };
 
 // ---- Keeper: joins a saved network and applies BLE, on an internal stack ----
