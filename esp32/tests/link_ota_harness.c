@@ -42,13 +42,17 @@ static void on_result(const ota_event_t *event, void *user) {
 #if CONFIG_HOMEHUB_OTA_ENABLED
 #include "esp_https_ota.h"
 #include "freertos/task.h"
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+#include "freertos/idf_additions.h"
+#endif
 #include "stack_monitor.h"
 
 void *esp_crt_bundle_attach;
 static esp_app_desc_t incoming = { .version = "1.0.1" };
 static TaskFunction_t pending_task;
 static void *pending_arg;
-static int starts, downloads, finishes, aborts, reboots;
+static int starts, downloads, finishes, aborts, reboots, installs;
+static bool on_internal_stack;
 static esp_err_t finish_result;
 
 BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
@@ -61,7 +65,46 @@ BaseType_t xTaskCreate(TaskFunction_t task, const char *name,
     return pdPASS;
 }
 
-void vTaskDelete(TaskHandle_t task) { (void)task; }
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+// The download task must ask for PSRAM, and only the install may use the
+// internal stack: anything that maps flash asserts on another.
+BaseType_t xTaskCreateWithCaps(TaskFunction_t task, const char *name,
+                               unsigned stack_depth, void *params, unsigned priority,
+                               TaskHandle_t *out_handle, unsigned caps) {
+    assert(caps == MALLOC_CAP_SPIRAM);
+    return xTaskCreate(task, name, stack_depth, params, priority, out_handle);
+}
+void vTaskDeleteWithCaps(TaskHandle_t task) { (void)task; }
+static bool notified, suspended;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &pending_task; }
+TaskHandle_t xTaskCreateStatic(TaskFunction_t task, const char *name,
+                               unsigned stack_depth, void *params, unsigned priority,
+                               StackType_t *stack, StaticTask_t *tcb) {
+    (void)name; (void)priority;
+    assert(stack && stack_depth >= 8192);
+    installs++;
+    notified = suspended = false;
+    on_internal_stack = true;
+    task(params);
+    on_internal_stack = false;
+    return tcb;
+}
+void xTaskNotifyGive(TaskHandle_t task) { assert(task == &pending_task); notified = true; }
+void vTaskSuspend(TaskHandle_t task) { assert(!task && notified); suspended = true; }
+unsigned ulTaskNotifyTake(int clear, TickType_t ticks) {
+    (void)clear; (void)ticks;
+    assert(notified);
+    return 1;
+}
+eTaskState eTaskGetState(TaskHandle_t task) { assert(task); return suspended ? eSuspended : eRunning; }
+#endif
+
+void vTaskDelete(TaskHandle_t task) {
+#if CONFIG_SPIRAM_XIP_FROM_PSRAM
+    assert(task && suspended);   // the install task, once it is off its stack
+#endif
+    (void)task;
+}
 void vTaskDelay(int ticks) { (void)ticks; }
 void esp_restart(void) { reboots++; }
 void stack_monitor_record(stack_monitor_t *state) { (void)state; }
@@ -69,6 +112,7 @@ const char *esp_err_to_name(esp_err_t err) { (void)err; return "fake error"; }
 
 esp_err_t esp_https_ota_begin(const esp_https_ota_config_t *config,
                              esp_https_ota_handle_t *handle) {
+    assert(!on_internal_stack);
     assert(strcmp(config->http_config->url, "https://example.com/update.bin") == 0);
     starts++;
     *handle = &incoming;
@@ -84,6 +128,7 @@ esp_err_t esp_https_ota_get_img_desc(esp_https_ota_handle_t handle,
 
 esp_err_t esp_https_ota_perform(esp_https_ota_handle_t handle) {
     assert(handle == &incoming);
+    assert(on_internal_stack == !!CONFIG_SPIRAM_XIP_FROM_PSRAM);
     downloads++;
     return ESP_OK;
 }
@@ -95,6 +140,7 @@ bool esp_https_ota_is_complete_data_received(esp_https_ota_handle_t handle) {
 
 esp_err_t esp_https_ota_finish(esp_https_ota_handle_t handle) {
     assert(handle == &incoming);
+    assert(on_internal_stack == !!CONFIG_SPIRAM_XIP_FROM_PSRAM);
     finishes++;
     return finish_result;
 }
@@ -107,7 +153,7 @@ esp_err_t esp_https_ota_abort(esp_https_ota_handle_t handle) {
 
 static void attempt(const char *version, bool force, ota_result_t expected) {
     snprintf(incoming.version, sizeof(incoming.version), "%s", version);
-    starts = downloads = finishes = aborts = reboots = callbacks = 0;
+    starts = downloads = finishes = aborts = reboots = installs = callbacks = 0;
     ota_start("https://example.com/update.bin", force, on_result, &callbacks);
     assert(callbacks == 0);
     assert(pending_task);
@@ -117,6 +163,7 @@ static void attempt(const char *version, bool force, ota_result_t expected) {
     assert(callbacks == 1);
     assert(last_result == expected);
     assert(starts == 1);
+    assert(installs == (CONFIG_SPIRAM_XIP_FROM_PSRAM && expected != OTA_RESULT_SKIPPED));
     assert(downloads == (expected != OTA_RESULT_SKIPPED));
     assert(finishes == (expected != OTA_RESULT_SKIPPED));
     assert(aborts == (expected == OTA_RESULT_SKIPPED));

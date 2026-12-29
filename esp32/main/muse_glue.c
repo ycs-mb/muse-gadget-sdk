@@ -26,6 +26,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 
 #include "app.h"
@@ -74,8 +75,9 @@ _Static_assert(MUSE_WIFI_SAVED_MAX >= WIFI_KNOWN_MAX, "room for every saved netw
 static EventGroupHandle_t s_ready;
 static TaskHandle_t s_keeper;
 
-// Link config lives in NVS, which tasks with PSRAM stacks must not touch, so
-// Muse reads these copies and the keeper task does the flash I/O.
+// Link config lives in NVS, which tasks with PSRAM stacks must not touch unless
+// code runs from PSRAM too (MUSE_FLASH_STACK_CAPS), so Muse reads these copies
+// and the keeper task does the flash I/O.
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_ssid[MUSE_SSID_MAX + 1];      // the first saved network
 static char s_pass[MUSE_PASS_MAX + 1];
@@ -660,7 +662,8 @@ void muse_glue_start(void) {
     // Pinned to the UI core, so the display's SPI interrupt, set up in it,
     // lands beside the task that sends to the display (muse_lcd_bands.h).
     if (xTaskCreatePinnedToCore(boot_task, "muse_boot", 8192, NULL, 5, NULL, MUSE_UI_CORE) != pdPASS
-        || xTaskCreate(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper) != pdPASS) {
+        || xTaskCreateWithCaps(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper,
+                               MUSE_FLASH_STACK_CAPS) != pdPASS) {
         ESP_LOGE(TAG, "failed to start Muse tasks");
     }
 }

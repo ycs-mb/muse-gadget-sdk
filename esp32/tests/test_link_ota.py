@@ -27,6 +27,25 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+XIP_TASKS = """#pragma once
+#include "freertos/task.h"
+#define MALLOC_CAP_SPIRAM 1024
+typedef unsigned char StackType_t;
+typedef int StaticTask_t;
+typedef enum { eRunning, eSuspended } eTaskState;
+BaseType_t xTaskCreateWithCaps(TaskFunction_t, const char *, unsigned, void *, unsigned,
+                               TaskHandle_t *, unsigned);
+void vTaskDeleteWithCaps(TaskHandle_t);
+TaskHandle_t xTaskGetCurrentTaskHandle(void);
+TaskHandle_t xTaskCreateStatic(TaskFunction_t, const char *, unsigned, void *, unsigned,
+                               StackType_t *, StaticTask_t *);
+void xTaskNotifyGive(TaskHandle_t);
+void vTaskSuspend(TaskHandle_t);
+unsigned ulTaskNotifyTake(int, TickType_t);
+eTaskState eTaskGetState(TaskHandle_t);
+"""
+
+
 def function_source(source: str, signature: str) -> str:
     start = source.index(signature)
     brace = source.index("{", start)
@@ -60,13 +79,17 @@ class LinkOtaTest(unittest.TestCase):
         return ran.stdout
 
     def test_ota_disabled_and_enabled(self) -> None:
-        for enabled, dev in ((False, True), (True, True), (True, False)):
-            with self.subTest(enabled=enabled, dev=dev), tempfile.TemporaryDirectory() as name:
+        for enabled, dev, xip in ((False, True, False), (True, True, False),
+                                  (True, False, False), (True, False, True)):
+            with self.subTest(enabled=enabled, dev=dev, xip=xip), tempfile.TemporaryDirectory() as name:
                 tmp = Path(name)
                 (tmp / "sdkconfig.h").write_text(
                     ("#define CONFIG_HOMEHUB_OTA_ENABLED 1\n" if enabled else "")
                     + f"#define CONFIG_HOMEHUB_DEV_BUILD {int(dev)}\n"
+                    + f"#define CONFIG_SPIRAM_XIP_FROM_PSRAM {int(xip)}\n"
                 )
+                (tmp / "freertos").mkdir()
+                (tmp / "freertos/idf_additions.h").write_text(XIP_TASKS)
                 # Type-check log arguments without printing or making them unused.
                 (tmp / "esp_log.h").write_text(
                     "#include <stdio.h>\n"

@@ -27,6 +27,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "sdkconfig.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
@@ -659,7 +660,7 @@ static bool console_command(char *line, bool whole)
 static void serial_task(void *arg)
 {
     if (muse_console_install(SERIAL_RX) != ESP_OK) {
-        vTaskDelete(NULL);
+        vTaskDeleteWithCaps(NULL);
     }
     for (;;) {
         uint8_t c;
@@ -701,7 +702,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
         return ESP_FAIL;
     }
     /* Bench-test and setup console; the input still works if it can't start. */
-    xTaskCreate(serial_task, "muse_serial", 3584, NULL, 5, NULL);
+    xTaskCreateWithCaps(serial_task, "muse_serial", 3584, NULL, 5, NULL, MUSE_FLASH_STACK_CAPS);
     return ESP_OK;
 }
 
