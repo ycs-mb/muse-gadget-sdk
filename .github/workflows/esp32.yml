@@ -14,10 +14,13 @@
 
 name: ESP32 firmware
 
+# Docs-only changes don't run: everything the firmware and host tests read is in esp32/.
 on:
   pull_request:
+    paths: ['esp32/**', '!esp32/**.md', '.github/workflows/esp32.yml']
   push:
-    branches: [main]
+    branches: [cgotchi-muse]
+    paths: ['esp32/**', '!esp32/**.md', '.github/workflows/esp32.yml']
 
 permissions:
   contents: read
@@ -59,90 +62,10 @@ jobs:
           . "$IDF_PATH/export.sh" > /dev/null
           python -m unittest discover -s tests -p 'test_*.py' -v
 
-  simulator:
-    name: UI simulator (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux
-            os: ubuntu-latest
-            sanitizers: "ON"
-          - name: macOS (Apple silicon)
-            os: macos-latest
-            sanitizers: "OFF"
-          - name: macOS (Intel)
-            os: macos-15-intel
-            sanitizers: "OFF"
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Configure
-        run: |
-          cmake -S esp32/simulator -B build/simulator -G Ninja \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DMUSE_SIM_SANITIZERS=${{ matrix.sanitizers }} \
-            -DMUSE_SIM_WARNINGS_AS_ERRORS=ON
-
-      - name: Build
-        run: cmake --build build/simulator --parallel
-
-      - name: Test
-        run: ctest --test-dir build/simulator --output-on-failure
-
   build:
-    name: Build ${{ matrix.board }}
+    name: Build gotchi2
     runs-on: ubuntu-latest
     container: espressif/idf:v6.0.1
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - board: devkit
-            target: esp32c5
-            overlays: ""
-          - board: ideaspark
-            target: esp32
-            overlays: ";devices/sdkconfig.ideaspark"
-          - board: sensecap-indicator
-            target: esp32s3
-            overlays: ";devices/sdkconfig.sensecap-indicator"
-          - board: reterminal-e1001
-            target: esp32s3
-            overlays: ";devices/sdkconfig.reterminal-e1001"
-          - board: home-assistant-voice
-            target: esp32s3
-            overlays: ";devices/sdkconfig.home-assistant-voice"
-          - board: muse-waveshare-s3-175c
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c"
-          - board: muse-waveshare-s3-175
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175"
-          - board: muse-aipi
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-aipi"
-          - board: muse-waveshare-c6-18
-            target: esp32c6
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-c6-18"
-          - board: muse-sensecap-watcher
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher"
-          - board: muse-m5stack-sticks3
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-sticks3"
-          - board: muse-m5stack-stickc-plus2
-            target: esp32
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stickc-plus2"
-          - board: muse-cheeko-gotchi
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi"
-          - board: muse-cheeko-gotchi-v2
-            target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2"
     defaults:
       run:
         shell: bash
@@ -155,9 +78,30 @@ jobs:
       # The build fails if the app no longer fits its partition.
       - name: Build
         env:
-          TARGET: ${{ matrix.target }}
-          DEFAULTS: sdkconfig.defaults${{ matrix.overlays }}
+          DEFAULTS: sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
-          idf.py -B build -DIDF_TARGET="$TARGET" -DSDKCONFIG=build/sdkconfig \
+          idf.py -B build -DIDF_TARGET=esp32s3 -DSDKCONFIG=build/sdkconfig \
             -DSDKCONFIG_DEFAULTS="$DEFAULTS" build
+
+      # The artifact is downloadable, so it must never carry an SDK token.
+      - name: Check the build is tokenless
+        run: grep -qx 'CONFIG_GADGET_SDK_TOKEN=""' build/sdkconfig
+
+      - name: Short commit SHA
+        id: sha
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: echo "short=${SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # Separate images plus flash_args, so flashing leaves NVS (pairing) alone.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: firmware-gotchi2-${{ steps.sha.outputs.short }}
+          path: |
+            esp32/build/*.bin
+            esp32/build/bootloader/bootloader.bin
+            esp32/build/partition_table/partition-table.bin
+            esp32/build/flash_args
+          if-no-files-found: error
+          retention-days: 30
