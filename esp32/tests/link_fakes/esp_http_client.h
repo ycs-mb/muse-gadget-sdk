@@ -19,6 +19,8 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+#define ESP_ERR_HTTP_CONNECT 0x7002
+
 typedef int esp_err_t;
 
 #define ESP_OK 0

@@ -16,4 +16,8 @@
 
 #pragma once
 
+#include "esp_http_client.h"
+
 typedef struct esp_netif esp_netif_t;
+typedef esp_err_t (*esp_netif_callback_fn)(void *ctx);
+esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx);

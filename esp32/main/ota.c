@@ -41,11 +41,13 @@ bool ota_is_enabled(void) {
 #include "esp_https_ota.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #if CONFIG_SPIRAM_XIP_FROM_PSRAM
 #include "freertos/idf_additions.h"
 #endif
+#include "lwip/dns.h"
 
 static const char *TAG = "link.ota";
 
@@ -53,6 +55,7 @@ static const char *TAG = "link.ota";
 #define OTA_MAX_REDIRECTS          5
 #define OTA_HTTP_TX_BUFFER_BYTES   4096
 #define OTA_USER_AGENT_BYTES       64
+#define OTA_CONNECT_TRIES          4
 
 // The TLS handshake needs a big stack, and with the UI, Wi-Fi and the control
 // session up no 16 KB block of internal RAM is left. Where code and rodata run
@@ -235,6 +238,25 @@ static esp_err_t run_install(esp_https_ota_handle_t handle, char *msg, size_t ms
 #define run_install install
 #endif
 
+static esp_err_t clear_dns_cache(void *arg) {
+    (void)arg;
+    dns_clear_cache();
+    return ESP_OK;
+}
+
+// lwIP keeps one address per host until its TTL ends, so a server that doesn't
+// answer would fail every attempt for up to an hour. Look the hosts up again,
+// which normally gives another of their addresses.
+static esp_err_t begin(const esp_https_ota_config_t *cfg, esp_https_ota_handle_t *handle) {
+    esp_err_t err;
+    for (int tries = 1; ; tries++) {
+        err = esp_https_ota_begin(cfg, handle);
+        if (err != ESP_ERR_HTTP_CONNECT || tries == OTA_CONNECT_TRIES) return err;
+        ESP_LOGW(TAG, "could not connect (try %d of %d)", tries, OTA_CONNECT_TRIES);
+        esp_netif_tcpip_exec(clear_dns_cache, NULL);   // the cache belongs to that thread
+    }
+}
+
 // Streaming OTA on a dedicated task (callers are often on the WS event-handler
 // or BLE-host thread, which must not block). Reads the incoming descriptor,
 // applies the version gate, then downloads/verifies/installs and reboots.
@@ -266,7 +288,7 @@ static void ota_task(void *arg) {
     };
 
     esp_https_ota_handle_t handle = NULL;
-    esp_err_t err = esp_https_ota_begin(&ota_cfg, &handle);
+    esp_err_t err = begin(&ota_cfg, &handle);
     if (err != ESP_OK || !handle) {
         char msg[96];
         snprintf(msg, sizeof(msg), "begin failed: %s", esp_err_to_name(err));
