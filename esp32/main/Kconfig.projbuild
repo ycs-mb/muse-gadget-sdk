@@ -79,6 +79,14 @@ menu "ESP32 Device SDK"
             Optional OTA parameters in Wi-Fi setup are ignored so provisioning
             can finish normally. Internal builds enable this explicitly.
 
+    config HOMEHUB_OTA_RELEASE_URL
+        string "Latest release image (HTTPS URL)"
+        depends on HOMEHUB_OTA_ENABLED
+        default ""
+        help
+            Where the Update page in the on-device settings looks for a newer
+            version. Empty leaves the page out.
+
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
         default n

@@ -280,6 +280,10 @@ static void check_sleep(void)
         set_asleep(false, "pairing");
         return;
     }
+    if (muse_link_updating()) {
+        muse_state_poke();   /* stay on through the download, and to show how it went */
+        return;
+    }
     int after = muse_settings_sleep_s();
     float mode_t;
     if (after && !muse_state_asleep() && muse_state_mode(&mode_t) == MUSE_MODE_IDLE
@@ -343,8 +347,8 @@ static bool update_power(void)
  * Low power for WIFI_NAP_MS: Wi-Fi off, since keeping it associated costs
  * more than the rest of the chip. It rejoins when the screen wakes or USB
  * power arrives; meanwhile nothing reaches the device over the network.
- * Not while a voice note recorded offline waits to go (for a while). Returns
- * true while napping.
+ * Not while a voice note recorded offline waits to go (for a while) or an
+ * update downloads. Returns true while napping.
  */
 static bool update_wifi_nap(TickType_t now, bool paused)
 {
@@ -357,7 +361,7 @@ static bool update_wifi_nap(TickType_t now, bool paused)
         s_nap_now = false;
         muse_state_set_as_if_battery(false);
     }
-    bool nap = paused && !muse_voice_notes_waiting()
+    bool nap = paused && !muse_voice_notes_waiting() && !muse_link_updating()
                && (s_nap_now || (s_cpu_low && now - low_since >= pdMS_TO_TICKS(WIFI_NAP_MS)));
     if (nap != napping) {
         napping = nap;

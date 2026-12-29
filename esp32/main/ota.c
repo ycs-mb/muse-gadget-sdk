@@ -31,6 +31,7 @@ bool ota_is_enabled(void) {
 #if CONFIG_HOMEHUB_OTA_ENABLED
 #include "stack_monitor.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -94,6 +95,9 @@ static bool version_is_newer(const char *cand, const char *cur) {
     if (cand && cur && strcmp(cand, cur) != 0) return true;
     return false;
 }
+
+// One update at a time: a second would write the same app slot.
+static atomic_flag s_busy = ATOMIC_FLAG_INIT;
 
 static void emit(ota_ctx_t *ctx, ota_result_t result, const char *detail,
                  const char *new_version, const char *running_version) {
@@ -266,6 +270,7 @@ static void ota_task(void *arg) {
 done:
     free(ctx->url);
     free(ctx);
+    atomic_flag_clear(&s_busy);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
@@ -289,9 +294,21 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
         }
         return;
     }
+    if (atomic_flag_test_and_set(&s_busy)) {
+        ESP_LOGW(TAG, "an update is already running");
+        free(ctx->url);
+        free(ctx);
+        if (cb) {
+            ota_event_t ev = { .result = OTA_RESULT_FAILED,
+                               .detail = "an update is already running" };
+            cb(&ev, user);
+        }
+        return;
+    }
     // 8 KB stack: TLS handshake + flash writes during the OTA download.
     if (xTaskCreate(ota_task, "ota", 16384, ctx, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "could not start OTA task");
+        atomic_flag_clear(&s_busy);
         free(ctx->url);
         free(ctx);
         if (cb) {

@@ -68,7 +68,7 @@ typedef void (*text_done_cb_t)(const char *text);
 static int s_text_scale = 466;
 static lv_obj_t *s_tile;
 static lv_obj_t *s_current;
-static lv_obj_t *s_home, *s_wifi, *s_hatch, *s_ble, *s_sound, *s_sleep, *s_battery, *s_power, *s_text;
+static lv_obj_t *s_home, *s_wifi, *s_hatch, *s_ble, *s_sound, *s_sleep, *s_battery, *s_update, *s_power, *s_text;
 
 /*
  * Only home is kept. A sub-page is built when it opens and deleted on the way
@@ -81,7 +81,7 @@ typedef struct {
 } page_t;
 
 /* Home values. */
-static lv_obj_t *s_home_wifi, *s_home_hatch, *s_home_ble, *s_home_sound, *s_home_sleep, *s_home_battery, *s_about;
+static lv_obj_t *s_home_wifi, *s_home_hatch, *s_home_ble, *s_home_sound, *s_home_sleep, *s_home_battery, *s_home_update, *s_about;
 
 /* Wi-Fi page. */
 static lv_obj_t *s_wifi_sw, *s_wifi_status, *s_wifi_saved, *s_wifi_scan_btn, *s_wifi_scan_lbl, *s_wifi_list;
@@ -115,6 +115,9 @@ static lv_obj_t *s_sleep_checks[SLEEP_COUNT];
 static lv_obj_t *s_batt_status, *s_batt_level, *s_batt_drain, *s_batt_full, *s_batt_off, *s_batt_slept, *s_batt_wakes,
     *s_batt_busy, *s_batt_awake;
 static int64_t s_batt_shown_us;
+
+/* Update page. */
+static lv_obj_t *s_update_status, *s_update_btn;
 
 /* Text entry page. */
 static lv_obj_t *s_text_title, *s_text_ta;
@@ -365,7 +368,7 @@ static lv_obj_t *info_row(lv_obj_t *list, const char *text)
 
 static void drop(lv_obj_t *p)
 {
-    lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text };
+    lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_update, &s_power, &s_text };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
         if (*pages[i] == p) {
             *pages[i] = NULL;
@@ -1237,6 +1240,44 @@ static void tick_battery(void)
     set_text(s_batt_awake, buf);
 }
 
+/* ---------- Update ---------- */
+
+static void on_update(lv_event_t *e)
+{
+    (void)e;
+    muse_link_update_start();
+    muse_settings_ui_tick(true);
+}
+
+static void build_update_page(lv_obj_t *tile)
+{
+    lv_obj_t *list;
+    s_update = page(tile, "UPDATE", true, &list);
+    set_text(info_row(list, "Version"), esp_app_get_description()->version);
+    s_update_btn = button(list, LV_SYMBOL_DOWNLOAD "  Update", COLOR_ACCENT, on_update, NULL);
+    s_update_status = note(list, "");
+}
+
+static void tick_update(void)
+{
+    muse_update_state_t u = muse_link_update_state();
+    bool online = muse_wifi_connected();
+    const char *text = "Installs the latest release if it's newer.";
+    if (u == MUSE_UPDATE_RUNNING) {
+        text = "Looking for a newer version to install. Keep Muse on.";
+    } else if (u == MUSE_UPDATE_INSTALLED) {
+        text = "Installed. Restarting...";
+    } else if (!online) {
+        text = "Connect to Wi-Fi first.";
+    } else if (u == MUSE_UPDATE_NONE_NEWER) {
+        text = "You have the latest version.";
+    } else if (u == MUSE_UPDATE_FAILED) {
+        text = "The update didn't install. This version is still here; try again.";
+    }
+    set_text(s_update_status, text);
+    lv_obj_set_flag(s_update_btn, LV_OBJ_FLAG_HIDDEN, !online || muse_link_updating());
+}
+
 /* ---------- Power ---------- */
 
 static void on_power_off(lv_event_t *e)
@@ -1274,13 +1315,14 @@ static const page_t BLE = { &s_ble, build_ble_page };
 static const page_t SOUND = { &s_sound, build_sound_page };
 static const page_t SLEEP = { &s_sleep, build_sleep_page };
 static const page_t BATTERY = { &s_battery, build_battery_page };
+static const page_t UPDATE = { &s_update, build_update_page };
 static const page_t POWER = { &s_power, build_power_page };
 
 /* Bench: open the settings pages one after another (serial key o), so each
  * can be screenshotted; after the last, back to the list. Runs in the UI task. */
 void muse_settings_ui_bench_next(void)
 {
-    static const page_t *const order[] = { &WIFI, &HATCH, &BLE, &SOUND, &SLEEP, &BATTERY, &POWER };
+    static const page_t *const order[] = { &WIFI, &HATCH, &BLE, &SOUND, &SLEEP, &BATTERY, &UPDATE, &POWER };
     static int i;
     if (i == (int)(sizeof(order) / sizeof(order[0]))) {
         i = 0;
@@ -1305,6 +1347,9 @@ static void build_home(lv_obj_t *tile)
     row(list, LV_SYMBOL_VOLUME_MAX, "Sound", &s_home_sound, on_nav, (void *)&SOUND);
     row(list, LV_SYMBOL_EYE_CLOSE, "Sleep", &s_home_sleep, on_nav, (void *)&SLEEP);
     row(list, LV_SYMBOL_BATTERY_FULL, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
+    if (muse_link_update_state() != MUSE_UPDATE_UNAVAILABLE) {
+        row(list, LV_SYMBOL_DOWNLOAD, "Update", &s_home_update, on_nav, (void *)&UPDATE);
+    }
     row(list, LV_SYMBOL_POWER, "Power off", NULL, on_nav, (void *)&POWER);
     s_about = note(list, "");
 }
@@ -1339,6 +1384,10 @@ static void tick_home(void)
         snprintf(buf, sizeof(buf), "%s%d%%", p.charging ? LV_SYMBOL_CHARGE " " : "", p.battery_pct);
     }
     set_text(s_home_battery, buf);
+
+    if (s_home_update) {
+        set_text(s_home_update, esp_app_get_description()->version);
+    }
 
     snprintf(buf, sizeof(buf), "Muse %s  -  %s", esp_app_get_description()->version,
              w.state == MUSE_WIFI_CONNECTED ? w.ip : "offline");
@@ -1382,6 +1431,8 @@ void muse_settings_ui_tick(bool visible)
         tick_sleep();
     } else if (s_current == s_battery) {
         tick_battery();
+    } else if (s_current == s_update) {
+        tick_update();
     }
 }
 

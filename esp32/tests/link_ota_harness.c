@@ -140,6 +140,16 @@ int main(void) {
     attempt("999.10.0", false, OTA_RESULT_APPLIED);
     attempt("v999.2.1", false, OTA_RESULT_APPLIED);
     attempt("999.2.0-1-gabc", false, OTA_RESULT_APPLIED);
+    // A second request while one is waiting or running is turned away.
+    snprintf(incoming.version, sizeof(incoming.version), "1.0.1");
+    callbacks = 0;
+    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    TaskFunction_t first = pending_task;
+    pending_task = NULL;
+    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    assert(!pending_task && callbacks == 1 && last_result == OTA_RESULT_FAILED);
+    first(pending_arg);
+    assert(callbacks == 2 && last_result == OTA_RESULT_SKIPPED);
     finish_result = ESP_FAIL;
     attempt("1000.0.0", false, OTA_RESULT_FAILED);
 #else

@@ -42,6 +42,16 @@ typedef enum {
     MUSE_LINK_ERROR,
 } muse_link_state_t;
 
+/* The Update page's view of an over-the-air update from the release URL. */
+typedef enum {
+    MUSE_UPDATE_UNAVAILABLE,  /* this build has nowhere to update from */
+    MUSE_UPDATE_IDLE,
+    MUSE_UPDATE_RUNNING,      /* checking, or downloading a newer version */
+    MUSE_UPDATE_NONE_NEWER,
+    MUSE_UPDATE_FAILED,       /* the running version stays */
+    MUSE_UPDATE_INSTALLED,    /* restarting into it */
+} muse_update_state_t;
+
 /* A reply frame of a request on Link's session: see noise_ctrl_req_cb in main/noise_control.h. */
 typedef void (*muse_link_req_cb)(void *ctx, int status, const uint8_t *data, size_t len, bool end);
 
@@ -71,6 +81,8 @@ typedef struct {
     void (*wifi_nap)(bool nap);                   /* screen off a while: leave Wi-Fi until false */
     int (*wifi_saved)(muse_wifi_saved_t *out, int max);   /* most recently joined first */
     void (*wifi_forget)(const char *ssid);        /* one saved network; empty forgets them all */
+    muse_update_state_t (*update_state)(void);
+    void (*update_start)(void);                   /* install the latest release if it's newer */
 } muse_link_ops_t;
 
 void muse_link_register(const muse_link_ops_t *ops);
@@ -96,3 +108,7 @@ int64_t muse_link_req_open(const char *verb, const char *path, const char *const
 bool muse_link_req_send(int64_t id, const void *data, size_t len, bool end_body, int wait_ms);
 void muse_link_req_cancel(int64_t id);
 void muse_link_ble_apply(void);
+muse_update_state_t muse_link_update_state(void);
+void muse_link_update_start(void);
+/* An update is on its way: keep Wi-Fi and the screen on. */
+bool muse_link_updating(void);
