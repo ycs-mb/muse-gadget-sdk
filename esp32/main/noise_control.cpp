@@ -1480,9 +1480,13 @@ static void send_device_health(
         if (power.battery_mv > 0) {
             battery_mv = cJSON_CreateNumber(power.battery_mv);
         }
-        charging = cJSON_CreateBool(power.charging);
+        if (!power.charging_unknown) {
+            charging = cJSON_CreateBool(power.charging);
+        }
     }
-    usb_power = cJSON_CreateBool(power.usb);
+    if (power.usb || !power.charging_unknown) {
+        usb_power = cJSON_CreateBool(power.usb);
+    }
 #endif
     cJSON_AddItemToObject(metrics, "battery_pct",
                           battery_pct ? battery_pct : cJSON_CreateNull());

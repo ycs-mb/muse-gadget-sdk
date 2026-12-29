@@ -32,6 +32,10 @@
 #include "driver/ledc.h"
 #include "driver/rtc_io.h"
 #include "driver/spi_master.h"
+#include "driver/usb_serial_jtag.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_check.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_lcd_panel_commands.h"
@@ -44,6 +48,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "boards/cheeko_gotchi_battery.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
@@ -84,6 +89,8 @@ static const char *TAG = "board";
 #define PA_EN GPIO_NUM_38          /* amplifier, active high */
 #define VOL_UP_GPIO GPIO_NUM_0     /* Vol+, active low */
 #define AUX_GPIO GPIO_NUM_1        /* middle key, active high */
+#define BATT_ADC_UNIT ADC_UNIT_2   /* GPIO17, half the pack voltage */
+#define BATT_ADC ADC_CHANNEL_6
 #else
 #define LCD_RST GPIO_NUM_17        /* also the CST810's only reset line */
 #define PA_EN GPIO_NUM_4           /* NS4150B, active high */
@@ -96,6 +103,10 @@ static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_tp;
 static esp_lcd_panel_handle_t s_panel;
 static muse_gpio_button_t s_vol_up, s_vol_down, s_aux;
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+static adc_oneshot_unit_handle_t s_adc;
+static adc_cali_handle_t s_cali;   /* NULL: no battery level */
+#endif
 
 #if CONFIG_MUSE_CHEEKO_GOTCHI_V2
 /* Drives a power switch and holds it, so light sleep doesn't drop it. */
@@ -106,6 +117,53 @@ static esp_err_t power_switch(gpio_num_t pin, int level)
     ESP_RETURN_ON_ERROR(gpio_set_level(pin, level), TAG, "power switch level");
     ESP_RETURN_ON_ERROR(gpio_config(&cfg), TAG, "power switch pin");
     return gpio_hold_en(pin);
+}
+
+static esp_err_t battery_init(void)
+{
+    const adc_oneshot_unit_init_cfg_t adc_cfg = { .unit_id = BATT_ADC_UNIT };
+    ESP_RETURN_ON_ERROR(adc_oneshot_new_unit(&adc_cfg, &s_adc), TAG, "adc");
+    const adc_oneshot_chan_cfg_t ch_cfg = { .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_DEFAULT };
+    ESP_RETURN_ON_ERROR(adc_oneshot_config_channel(s_adc, BATT_ADC, &ch_cfg), TAG, "adc channel");
+    const adc_cali_curve_fitting_config_t cali_cfg = {
+        .unit_id = BATT_ADC_UNIT,
+        .chan = BATT_ADC,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    return adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_cali);
+}
+
+/*
+ * The level only. The charger's status line goes to GPIO37, which the octal
+ * PSRAM owns, so charging can't be read. USB shows only with a computer on the
+ * other end: a wall charger looks like running on battery.
+ */
+static esp_err_t read_power(muse_power_t *out)
+{
+    static int filtered_mv;
+    if (!s_cali) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Wi-Fi shares ADC2 and wins, so a read can time out. If they all do, the
+     * caller keeps the last level. */
+    int sum = 0, n = 0;
+    for (int i = 0; i < 16; i++) {
+        int raw;
+        if (adc_oneshot_read(s_adc, BATT_ADC, &raw) == ESP_OK) {
+            sum += raw;
+            n++;
+        }
+    }
+    int mv;
+    if (!n || adc_cali_raw_to_voltage(s_cali, sum / n, &mv) != ESP_OK) {
+        return ESP_ERR_TIMEOUT;
+    }
+    gotchi_battery_update(&filtered_mv, mv, out);
+    out->usb = usb_serial_jtag_is_connected();
+    out->charging = false;
+    out->charging_unknown = true;
+    return ESP_OK;
 }
 #endif
 
@@ -138,6 +196,11 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(muse_gpio_button_init_high(&s_aux, AUX_GPIO), TAG, "aux button");
     /* The middle key is held at boot to power on; don't count that as a press. */
     s_aux.pressed = gpio_get_level(AUX_GPIO) == 1;
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+    if (battery_init() != ESP_OK) {
+        ESP_LOGW(TAG, "battery level unavailable");
+    }
+#endif
     return ESP_OK;
 }
 
@@ -574,7 +637,11 @@ static const muse_board_t s_board = {
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,
     .wait_buttons = wait_buttons,
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+    .read_power = read_power,
+#else
     .read_power = NULL,         /* no fuel gauge or battery ADC known yet */
+#endif
     .power_off = power_off,
 };
 
