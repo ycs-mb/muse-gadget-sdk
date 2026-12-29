@@ -226,8 +226,11 @@ static void test_setup_clear_verifies_credentials_and_preserves_identity(void) {
         fake_put(setup_keys[i], "credential");
     }
     fake_put("device_state", "device-identity");
+    fake_put("sdk_token", "sdk-token");
 
     CHECK(config_clear_setup(), "setup clear should succeed");
+    CHECK(config_key_lookup("sdk_token") == CONFIG_KEY_FOUND,
+          "setup clear deleted the SDK token, which an update image doesn't carry");
     for (size_t i = 0; i < sizeof(setup_keys) / sizeof(setup_keys[0]); i++) {
         CHECK(config_key_lookup(setup_keys[i]) == CONFIG_KEY_NOT_FOUND,
               "%s was not deleted", setup_keys[i]);

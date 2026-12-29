@@ -2478,6 +2478,7 @@ void app_run(void) {
     wifi_known_init();
 
     identity_init();
+    identity_load_sdk_token();
 #if CONFIG_MUSE_ENABLED
     muse_glue_storage_ready();
 #endif

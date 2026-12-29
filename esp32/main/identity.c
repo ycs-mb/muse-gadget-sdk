@@ -20,6 +20,7 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "config_store.h"
 #include "esp_mac.h"
 #include "esp_log.h"
 
@@ -38,6 +39,9 @@ static char s_node_id[32];
 static char s_ble_name[32];
 static char s_mac[18];
 static char s_device_id[48];
+
+#define SDK_TOKEN_KEY "sdk_token"
+static char s_sdk_token[64];
 
 void identity_init(void) {
     uint8_t mac[6] = {0};
@@ -58,6 +62,24 @@ const char *identity_node_id(void) { return s_node_id; }
 const char *identity_ble_name(void) { return s_ble_name; }
 const char *identity_mac(void) { return s_mac; }
 const char *identity_device_id(void) { return s_device_id; }
+
+// A build without a token (such as an over-the-air update, whose image is
+// public) uses the one an earlier build saved. A build with a token replaces
+// the saved one. Unpairing keeps it: it belongs to the device, not the account.
+void identity_load_sdk_token(void) {
+    char saved[sizeof(s_sdk_token)] = {0};
+    bool have_saved = config_get_str(SDK_TOKEN_KEY, saved, sizeof(saved)) && saved[0];
+    if (!CONFIG_GADGET_SDK_TOKEN[0]) {
+        snprintf(s_sdk_token, sizeof(s_sdk_token), "%s", have_saved ? saved : "");
+        return;
+    }
+    snprintf(s_sdk_token, sizeof(s_sdk_token), "%s", CONFIG_GADGET_SDK_TOKEN);
+    if (have_saved && strcmp(saved, s_sdk_token) == 0) return;
+    if (!config_set_str(SDK_TOKEN_KEY, s_sdk_token)) {
+        ESP_LOGE(TAG, "could not save the SDK token; an update without one would lose it");
+    }
+}
+
 const char *identity_sdk_token(void) {
-    return CONFIG_GADGET_SDK_TOKEN[0] ? CONFIG_GADGET_SDK_TOKEN : NULL;
+    return s_sdk_token[0] ? s_sdk_token : NULL;
 }
