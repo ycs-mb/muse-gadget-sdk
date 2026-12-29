@@ -40,6 +40,11 @@ void muse_text_to_ascii(char *s, size_t cap);
 /* text, or if it needs stand-ins and fits in cap bytes, a copy with them in buf. */
 const char *muse_text_showable(const char *text, char *buf, size_t cap);
 
+/* The part of a firmware version to put on the screen: "1.3" for "999.1.3".
+ * Every build here starts with 999, so it tells the reader nothing. Logs, Link
+ * and the updater keep the full version. */
+const char *muse_text_version(const char *version);
+
 #ifdef __cplusplus
 }
 #endif
