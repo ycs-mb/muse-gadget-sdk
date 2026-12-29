@@ -16,3 +16,6 @@
 # same as V1 but has other pins and a switched power rail, so a V1 build leaves
 # its screen, touch and sound off.
 CONFIG_MUSE_CHEEKO_GOTCHI_V2=y
+# No over-the-air updates: the signing key in this repo is public, so anyone
+# could sign one. sdkconfig.muse turns them on.
+CONFIG_HOMEHUB_OTA_ENABLED=n
