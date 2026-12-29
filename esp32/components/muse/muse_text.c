@@ -227,3 +227,10 @@ const char *muse_text_showable(const char *text, char *buf, size_t cap)
     muse_text_to_ascii(buf, cap);
     return buf;
 }
+
+const char *muse_text_version(const char *version)
+{
+    static const char PREFIX[] = "999.";
+    size_t len = sizeof(PREFIX) - 1;
+    return strncmp(version, PREFIX, len) == 0 ? version + len : version;
+}

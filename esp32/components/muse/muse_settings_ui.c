@@ -1258,7 +1258,7 @@ static void build_update_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_update = page(tile, "UPDATE", true, &list);
-    set_text(info_row(list, "Version"), esp_app_get_description()->version);
+    set_text(info_row(list, "Version"), muse_text_version(esp_app_get_description()->version));
     s_update_btn = button(list, LV_SYMBOL_DOWNLOAD "  Update", COLOR_ACCENT, on_update, NULL);
     s_update_status = note(list, "");
 }
@@ -1391,10 +1391,10 @@ static void tick_home(void)
     set_text(s_home_battery, buf);
 
     if (s_home_update) {
-        set_text(s_home_update, esp_app_get_description()->version);
+        set_text(s_home_update, muse_text_version(esp_app_get_description()->version));
     }
 
-    snprintf(buf, sizeof(buf), "Muse %s  -  %s", esp_app_get_description()->version,
+    snprintf(buf, sizeof(buf), "Muse %s  -  %s", muse_text_version(esp_app_get_description()->version),
              w.state == MUSE_WIFI_CONNECTED ? w.ip : "offline");
     set_text(s_about, buf);
 }

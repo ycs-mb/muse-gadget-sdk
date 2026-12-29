@@ -233,7 +233,8 @@ A few things worth knowing:
   as `gotchi2-v999.1.0` builds one, which is signed and published once its
   reviewer approves it on GitHub
   ([`gotchi2-release.yml`](../.github/workflows/gotchi2-release.yml)). The
-  device installs it from Settings > Update.
+  device installs it from Settings > Update. Its screen leaves out the `999.`,
+  so `999.1.3` shows as `1.3`; the tag, the logs and the Muse app keep it all.
 
 ## Tests
 
