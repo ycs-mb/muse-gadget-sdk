@@ -23,6 +23,7 @@
 #include "esp_app_desc.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 
 #include "muse_audio.h"
 #include "muse_battery.h"
@@ -969,7 +970,11 @@ static void build_ble_page(lv_obj_t *tile)
     s_ble_status = note(list, "");
     button(list, "Forget paired phones", COLOR_DANGER, on_ble_forget, NULL);
     note(list, "When on, Muse is visible to phones nearby. Open tools/ble_setup.html in Chrome, "
-               "connect, and enter the code Muse shows to pair.");
+               "connect, and enter the code Muse shows to pair."
+#if CONFIG_MUSE_BLE_ON_DEMAND
+               " Turning it on restarts Muse, and it stays on until the next restart."
+#endif
+               );
 }
 
 static void tick_ble(void)

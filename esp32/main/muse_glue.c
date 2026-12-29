@@ -52,6 +52,12 @@ static const char *TAG = "link.muse";
 #define BIT_LINK        BIT1    // boot connect done: Muse may use the radios
 #define BIT_MUSE        BIT2    // Muse settings loaded
 
+#if CONFIG_MUSE_BLE_ON_DEMAND
+#define BLE_ON_DEMAND 1
+#else
+#define BLE_ON_DEMAND 0
+#endif
+
 #define KEEP_WIFI       BIT0    // wifi on/off or network changed
 #define KEEP_BLE        BIT1    // phone setup setting changed
 #define KEEP_SAVE       BIT2    // remember s_ssid/s_pass first
@@ -510,8 +516,14 @@ static void keeper_task(void *arg) {
     if (setup_done && muse_settings_ble_on()) {
         // Registered devices boot with the phone companion off; the settings
         // switch turns it on until the next restart.
-        ESP_LOGI(TAG, "registered; phone setup BLE off at boot");
-        muse_settings_set_ble_on(false);
+        // With MUSE_BLE_ON_DEMAND that switch restarted the device for this boot.
+        if (BLE_ON_DEMAND && ble_server_is_started()) {
+            ESP_LOGI(TAG, "phone setup BLE on until the next restart");
+            muse_settings_ble_off_at_restart();
+        } else {
+            ESP_LOGI(TAG, "registered; phone setup BLE off at boot");
+            muse_settings_set_ble_on(false);
+        }
     }
     stack_monitor_t stack = STACK_MONITOR_INIT;
 

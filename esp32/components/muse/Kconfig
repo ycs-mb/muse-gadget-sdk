@@ -86,6 +86,14 @@ menu "Muse"
         default "cheeko_gotchi" if MUSE_BOARD_CHEEKO_GOTCHI
         default "none"
 
+    # A started Bluetooth stack holds about 37 KB of internal RAM, silent or not.
+    # Here the display and audio leave too little beside it for Link's sends
+    # (they wait for 16 KB free), so a registered device starts it only in the
+    # one boot after phone setup is switched on.
+    config MUSE_BLE_ON_DEMAND
+        bool
+        default y if MUSE_BOARD_CHEEKO_GOTCHI
+
     # The Muse tools' serial port: the console UART behind the board's USB
     # bridge, where the chip's own USB Serial/JTAG isn't wired to a connector
     # (the Watcher's USB-C goes to a CH342) or the chip has none.

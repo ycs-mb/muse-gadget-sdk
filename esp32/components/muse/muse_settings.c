@@ -155,6 +155,17 @@ int muse_settings_sleep_s(void) { return s.sleep_s; }
 bool muse_settings_wifi_on(void) { return s.wifi_on; }
 bool muse_settings_ble_on(void) { return s.ble_on; }
 
+bool muse_settings_saved_ble_on(void)
+{
+    nvs_handle_t h;
+    uint8_t on = 0;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "ble_on", &on);
+        nvs_close(h);
+    }
+    return on;
+}
+
 /* Home Link owns the saved networks (this is the first); the local copy is only a fallback. */
 void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 1])
 {
@@ -239,6 +250,11 @@ void muse_settings_set_ble_on(bool on)
     s.ble_on = on;
     save_u8("ble_on", on);
     notify(MUSE_SETTING_BLE);
+}
+
+void muse_settings_ble_off_at_restart(void)
+{
+    save_u8("ble_on", false);
 }
 
 void muse_settings_set_wifi(const char *ssid, const char *pass)

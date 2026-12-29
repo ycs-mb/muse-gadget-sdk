@@ -73,6 +73,7 @@
 #endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
+#include "muse_settings.h"
 // Muse joins Wi-Fi from its own settings, before or without pairing.
 #define WIFI_WITHOUT_PAIRING 1
 #else
@@ -2311,6 +2312,15 @@ bool app_hatch_vm_credentials(const char *want_vm, char *vm_id, size_t id_cap,
 
 #if CONFIG_MUSE_ENABLED
 void app_ble_companion_set(bool advertise) {
+#if CONFIG_MUSE_BLE_ON_DEMAND
+    if (advertise && !s_ble_started && config_setup_complete()) {
+        // The switch is saved, so the next boot starts BLE while there's room.
+        ESP_LOGI(TAG, "restarting to turn on phone setup BLE");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        stack_monitor_record(NULL);
+        esp_restart();
+    }
+#endif
     if (advertise) start_ble_setup_server_if_needed();
     ble_server_set_companion_advertising(advertise);
     if (config_setup_complete()) ui_set_ble(advertise ? "companion" : "off");
@@ -2643,6 +2653,11 @@ void app_run(void) {
         // Muse may turn on its BLE companion later. The controller needs a
         // 30 KB internal block that TLS and the VM session leave fragmented,
         // so bring the stack up now; it stays silent until advertising is on.
+#if CONFIG_MUSE_BLE_ON_DEMAND
+        // Here it costs too much to hold unused: app_ble_companion_set()
+        // restarts to get it.
+        if (muse_settings_saved_ble_on())
+#endif
         start_ble_setup_server_if_needed();
 #endif
     }
