@@ -41,6 +41,7 @@ typedef struct {
     int battery_mv;    /* 0 when the board can't measure it */
     bool charging;
     bool usb;
+    bool charging_unknown;   /* no charger status: charging says nothing, nor does usb when false */
 } muse_power_t;
 
 void muse_state_init(void);
