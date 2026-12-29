@@ -130,7 +130,16 @@ int main(void) {
     attempt("1.0.1", false, OTA_RESULT_SKIPPED);
     attempt("999.0.0", false, OTA_RESULT_SKIPPED);
     attempt("1000.0.0", false, OTA_RESULT_APPLIED);
-    attempt("1.0.1", true, OTA_RESULT_APPLIED);
+    // force reinstalls the same version but never goes back to an older one.
+    attempt("999.0.0", true, OTA_RESULT_APPLIED);
+    attempt("1.0.1", true, OTA_RESULT_SKIPPED);
+    assert(strcmp(last_detail, "image older than running version") == 0);
+    attempt("no-version", true, OTA_RESULT_SKIPPED);
+    snprintf(running.version, sizeof(running.version), "999.2.0");
+    attempt("999.1.9", true, OTA_RESULT_SKIPPED);
+    attempt("999.10.0", false, OTA_RESULT_APPLIED);
+    attempt("v999.2.1", false, OTA_RESULT_APPLIED);
+    attempt("999.2.0-1-gabc", false, OTA_RESULT_APPLIED);
     finish_result = ESP_FAIL;
     attempt("1000.0.0", false, OTA_RESULT_FAILED);
 #else

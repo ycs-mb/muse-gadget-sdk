@@ -42,8 +42,9 @@ bool ota_is_enabled(void);
 // Download a firmware image from `url` (HTTPS) with the streaming esp_https_ota
 // API. The incoming image's embedded descriptor is read first: unless `force`
 // is set, the install is skipped when the image's version is not newer than the
-// running one. On success the image is verified (SHA-256 + signature, when
-// signing is enabled) and the device reboots. Runs on its own task; returns
-// immediately. `cb` may be NULL. When disabled, synchronously reports SKIPPED
-// without starting a download or task; force cannot override this setting.
+// running one. An older version is skipped even with `force`. On success the
+// image is verified (SHA-256 + signature, when signing is enabled) and the
+// device reboots. Runs on its own task; returns immediately. `cb` may be NULL.
+// When disabled, synchronously reports SKIPPED without starting a download or
+// task; force cannot override this setting.
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);

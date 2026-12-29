@@ -73,16 +73,24 @@ static void parse_ver(const char *s, long out[3]) {
     }
 }
 
-// True if `cand` is a newer version than `cur`. Numeric semver components win;
-// if they're equal, any string difference (e.g. differing git-describe builds)
-// counts as newer, and an identical string counts as not-newer.
-static bool version_is_newer(const char *cand, const char *cur) {
+// Compares the numeric components only: negative if `cand` is older than `cur`,
+// 0 if equal, positive if newer. A version without numbers counts as 0.0.0.
+static int version_compare(const char *cand, const char *cur) {
     long a[3], b[3];
     parse_ver(cand, a);
     parse_ver(cur, b);
     for (int i = 0; i < 3; i++) {
-        if (a[i] != b[i]) return a[i] > b[i];
+        if (a[i] != b[i]) return a[i] > b[i] ? 1 : -1;
     }
+    return 0;
+}
+
+// True if `cand` is a newer version than `cur`. Numeric semver components win;
+// if they're equal, any string difference (e.g. differing git-describe builds)
+// counts as newer, and an identical string counts as not-newer.
+static bool version_is_newer(const char *cand, const char *cur) {
+    int order = version_compare(cand, cur);
+    if (order != 0) return order > 0;
     if (cand && cur && strcmp(cand, cur) != 0) return true;
     return false;
 }
@@ -201,6 +209,15 @@ static void ota_task(void *arg) {
     new_version[sizeof(new_desc.version)] = '\0';
     ESP_LOGI(TAG, "incoming version=%s", new_version);
 
+    // An old release still carries a valid signature, so `force` must not bring
+    // back a flaw that a later one fixed. It only allows a reinstall.
+    if (version_compare(new_version, running) < 0) {
+        ESP_LOGW(TAG, "refusing downgrade: %s older than %s", new_version, running);
+        esp_https_ota_abort(handle);
+        emit(ctx, OTA_RESULT_SKIPPED, "image older than running version",
+             new_version, running);
+        goto done;
+    }
     if (!ctx->force && !version_is_newer(new_version, running)) {
         ESP_LOGW(TAG, "skipping: %s not newer than %s", new_version, running);
         esp_https_ota_abort(handle);
