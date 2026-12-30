@@ -260,8 +260,8 @@ static void take(rec_stats_t *st, const int16_t *pcm)
 static bool record(bool barge_in, bool locked, size_t *held, bool *cancelled, char *why, size_t cap)
 {
     const size_t max_frames = locked ? LOCK_MAX_FRAMES : MAX_FRAMES;
+    muse_state_set_recording_locked(locked);   /* before the mode: the UI picks its colours on the change */
     muse_state_set_mode(MUSE_MODE_LISTENING);
-    muse_state_set_recording_locked(locked);
     muse_state_set_progress(0);
     s_rec_n = s_sent = 0;
     s_live = s_tried = false;
@@ -338,7 +338,7 @@ static bool record(bool barge_in, bool locked, size_t *held, bool *cancelled, ch
          * Capture runs 60-80 ms behind real time and people let go on their
          * last syllable, so keep going briefly after release.
          */
-        if (!released) {
+        if (!released || locked) {   /* locked: the X still counts in the tail */
             unsigned evs = poll_events();
             /* Locked: another left tap stops, and so does the talk button or
              * a right-half hold, so no single gesture is a trap. Push-to-talk
@@ -349,7 +349,7 @@ static bool record(bool barge_in, bool locked, size_t *held, bool *cancelled, ch
             }
             bool stop = locked ? (evs & ((1u << MUSE_LOCK_TOGGLE) | (1u << MUSE_PTT_DOWN))) != 0
                                : (evs & (1u << MUSE_PTT_UP)) != 0;
-            if (stop) {
+            if (stop && !released) {
                 released = true;
                 stop_at = n + TAIL_FRAMES < max_frames ? n + TAIL_FRAMES : max_frames;
             }
