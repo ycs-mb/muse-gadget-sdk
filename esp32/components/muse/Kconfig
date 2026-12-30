@@ -68,6 +68,14 @@ menu "Muse"
             V2 looks like V1 but has other pins and a switched peripheral
             rail. A V1 build leaves its screen, touch and sound off.
 
+    config MUSE_FACE_SHELDON
+        bool "Painted Sheldon face in place of the pixel-art avatar"
+        depends on MUSE_BOARD_CHEEKO_GOTCHI
+        default y
+        help
+            avatar/sheldon_face.c. About 360 KB of pictures in the app. Your own
+            avatar in components/muse/avatar/ still takes its place.
+
     config MUSE_ENABLED
         bool
         default y if !MUSE_BOARD_NONE
