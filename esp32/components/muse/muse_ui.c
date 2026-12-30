@@ -638,6 +638,7 @@ static bool s_touch_talking;
 static lv_timer_t *s_touch_timer;
 static lv_point_t s_touch_start;
 static uint32_t s_touch_down_ms;
+static bool s_touch_waking;
 
 static void touch_talk_check(lv_timer_t *t)
 {
@@ -668,6 +669,7 @@ static void on_touch_talk(lv_event_t *e)
     case LV_EVENT_PRESSED:
         lv_indev_get_point(s_indev, &s_touch_start);
         s_touch_down_ms = lv_tick_get();
+        s_touch_waking = muse_state_asleep();   /* seen before the cover wakes Muse */
         if (!s_touch_timer) {
             s_touch_timer = lv_timer_create(touch_talk_check, TOUCH_TALK_HOLD_MS, NULL);
         }
@@ -684,7 +686,7 @@ static void on_touch_talk(lv_event_t *e)
             ESP_LOGI(TAG, "touch release: send");
             s_touch_talking = false;
             muse_input_touch_talk(false);
-        } else if (lv_event_get_code(e) == LV_EVENT_RELEASED && s_touch_start.x < s_w / 2
+        } else if (lv_event_get_code(e) == LV_EVENT_RELEASED && !s_touch_waking && s_touch_start.x < s_w / 2
                    && lv_tick_elaps(s_touch_down_ms) < TOUCH_LOCK_TAP_MS
                    && lv_tileview_get_tile_active(s_tv) == s_face && !muse_menu_is_open()) {
             /* Left tap: lock or stop. Not on the speaker button (upper
@@ -985,6 +987,9 @@ static void build_screen(void)
          * children every time it draws any part of it. */
         lv_obj_set_scrollbar_mode(s_face, LV_SCROLLBAR_MODE_OFF);
         s_settings = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_LEFT);
+        /* LVGL has no active tile until the first swipe, and touch talk needs
+         * the face to be it, also after a turn has built everything again. */
+        lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
         face = s_face;
     }
 
