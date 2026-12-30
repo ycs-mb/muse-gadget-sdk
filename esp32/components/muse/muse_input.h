@@ -36,6 +36,7 @@
 typedef enum {
     MUSE_PTT_DOWN,
     MUSE_PTT_UP,
+    MUSE_LOCK_TOGGLE,   /* CGOTCHI-17: tap left half: lock recording / stop and send */
 } muse_ptt_t;
 
 typedef struct {
@@ -51,3 +52,6 @@ void muse_input_request_power_off(void);
 
 /* Holding the home screen talks like the talk button (muse_ui). */
 void muse_input_touch_talk(bool down);
+
+/* Tapping the left half of the home screen toggles locked recording (muse_ui). */
+void muse_input_touch_lock(void);

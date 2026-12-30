@@ -106,6 +106,8 @@ static lv_obj_t *s_pair_title;
 static lv_obj_t *s_pair_hint;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_mic_icon;
+static lv_obj_t *s_lock_icon;   /* CGOTCHI-17 corner icon, gotchi only */
+static lv_obj_t *s_talk_icon;   /* CGOTCHI-17 corner mic, gotchi only */
 static lv_obj_t *s_ring;
 static lv_obj_t *s_bar;     /* compact layout's stand-in for the ring */
 static lv_obj_t *s_state_lbl;
@@ -457,6 +459,46 @@ static void set_mic_color(uint32_t color)
     }
 }
 
+/* A padlock from primitives: LVGL's symbol font has none. */
+static lv_obj_t *make_lock(lv_obj_t *parent, int size)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, size, size);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    int stroke = size / 8 > 1 ? size / 8 : 1;
+
+    lv_obj_t *shackle = lv_arc_create(box);
+    lv_obj_set_size(shackle, size * 5 / 8, size * 5 / 8);
+    lv_arc_set_bg_angles(shackle, 180, 360);
+    lv_obj_remove_style(shackle, NULL, LV_PART_KNOB);
+    lv_obj_remove_flag(shackle, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(shackle, 0, 0);
+    lv_obj_set_style_arc_opa(shackle, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(shackle, stroke, LV_PART_MAIN);
+    lv_obj_align(shackle, LV_ALIGN_TOP_MID, 0, size / 8);
+
+    lv_obj_t *body = lv_obj_create(box);
+    lv_obj_remove_style_all(body);
+    lv_obj_set_size(body, size * 3 / 4, size / 2);
+    lv_obj_set_style_radius(body, size / 8, 0);
+    lv_obj_set_style_bg_opa(body, LV_OPA_COVER, 0);
+    lv_obj_align(body, LV_ALIGN_BOTTOM_MID, 0, 0);
+    return box;
+}
+
+static void set_icon_color(lv_obj_t *icon, uint32_t color)
+{
+    if (!icon) {
+        return;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(icon); i++) {
+        lv_obj_t *part = lv_obj_get_child(icon, i);
+        lv_obj_set_style_bg_color(part, lv_color_hex(color), 0);
+        lv_obj_set_style_arc_color(part, lv_color_hex(color), LV_PART_MAIN);
+    }
+}
+
 /* Icons beside the physical buttons, in place of an instruction caption. */
 static void build_button_icons(lv_obj_t *face)
 {
@@ -464,6 +506,15 @@ static void build_button_icons(lv_obj_t *face)
     s_mic_icon = make_mic(face, s_tall ? 24 : s_small ? 12 : 26);
     lv_obj_align(s_mic_icon, t->align, t->x, t->y);
     set_mic_color(COLOR_DIM);
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    /* CGOTCHI-17 split talk: lock bottom-left, mic bottom-right. */
+    s_lock_icon = make_lock(face, 22);
+    lv_obj_align(s_lock_icon, LV_ALIGN_BOTTOM_LEFT, 8, -6);
+    set_icon_color(s_lock_icon, COLOR_DIM);
+    s_talk_icon = make_mic(face, 22);
+    lv_obj_align(s_talk_icon, LV_ALIGN_BOTTOM_RIGHT, -8, -6);
+    set_icon_color(s_talk_icon, COLOR_DIM);
+#endif
 
     /* Without touch the aux button opens the menu rather than sleeping. A board
      * that leaves aux_hint out has no button to put an icon beside. */
@@ -479,6 +530,16 @@ static void build_button_icons(lv_obj_t *face)
 static void on_canvas_clicked(lv_event_t *e)
 {
     (void)e;
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    /* The left half toggles locked recording; petting lives on the right. */
+    if (s_indev) {
+        lv_point_t p;
+        lv_indev_get_point(s_indev, &p);
+        if (p.x < s_w / 2) {
+            return;
+        }
+    }
+#endif
     muse_state_make_happy();
 }
 
@@ -559,9 +620,11 @@ static void on_speaker_event(lv_event_t *e)
  * children take the touch before the face would see it. A hold rather than a
  * press, so a swipe to settings doesn't start a recording. */
 #define TOUCH_TALK_HOLD_MS 350
+#define TOUCH_LOCK_TAP_MS 500   /* a left tap longer than this is a hold, not a lock */
 static bool s_touch_talking;
 static lv_timer_t *s_touch_timer;
 static lv_point_t s_touch_start;
+static uint32_t s_touch_down_ms;
 
 static void touch_talk_check(lv_timer_t *t)
 {
@@ -575,8 +638,10 @@ static void touch_talk_check(lv_timer_t *t)
     int moved = LV_ABS(p.x - s_touch_start.x) + LV_ABS(p.y - s_touch_start.y);
     bool home = lv_tileview_get_tile_active(s_tv) == s_face;
     bool menu = muse_menu_is_open();
-    if (moved > 30 || !home || menu) {
-        ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d", moved, home, menu);
+    if (moved > 30 || !home || menu || s_touch_start.x < s_w / 2) {
+        /* The left half is tap-to-lock, never hold-to-talk. */
+        ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d x %d", moved, home, menu,
+                 (int)s_touch_start.x);
         return;
     }
     ESP_LOGI(TAG, "touch hold: talk");
@@ -589,6 +654,7 @@ static void on_touch_talk(lv_event_t *e)
     switch (lv_event_get_code(e)) {
     case LV_EVENT_PRESSED:
         lv_indev_get_point(s_indev, &s_touch_start);
+        s_touch_down_ms = lv_tick_get();
         if (!s_touch_timer) {
             s_touch_timer = lv_timer_create(touch_talk_check, TOUCH_TALK_HOLD_MS, NULL);
         }
@@ -605,6 +671,25 @@ static void on_touch_talk(lv_event_t *e)
             ESP_LOGI(TAG, "touch release: send");
             s_touch_talking = false;
             muse_input_touch_talk(false);
+        } else if (lv_event_get_code(e) == LV_EVENT_RELEASED && s_touch_start.x < s_w / 2
+                   && lv_tick_elaps(s_touch_down_ms) < TOUCH_LOCK_TAP_MS
+                   && lv_tileview_get_tile_active(s_tv) == s_face && !muse_menu_is_open()) {
+            /* Left tap: lock or stop. Not on the speaker button (upper
+             * left), and not a swipe: those keep their own meanings. */
+            lv_point_t p;
+            lv_indev_get_point(s_indev, &p);
+            int moved = LV_ABS(p.x - s_touch_start.x) + LV_ABS(p.y - s_touch_start.y);
+            bool on_speaker = false;
+            if (s_speaker) {
+                lv_area_t a;
+                lv_obj_get_coords(s_speaker, &a);
+                on_speaker = p.x >= a.x1 - 12 && p.x <= a.x2 + 12 && p.y >= a.y1 - 12
+                             && p.y <= a.y2 + 12;
+            }
+            if (moved <= 30 && !on_speaker) {
+                ESP_LOGI(TAG, "touch tap left: lock toggle");
+                muse_input_touch_lock();
+            }
         }
         break;
     default:
@@ -1443,8 +1528,18 @@ static void update_status(muse_mode_t mode, float now)
             lv_obj_set_style_bg_color(s_bar, lv_color_hex(accent), 0);
         }
         set_mic_color(mode == MUSE_MODE_LISTENING ? accent : COLOR_DIM);   /* lights up while recording */
+        set_icon_color(s_talk_icon, mode == MUSE_MODE_LISTENING && !muse_state_recording_locked()
+                                        ? accent : COLOR_DIM);
         s_shown_state = (int)mode;
         s_shown_lit = -1;
+    }
+
+    /* CGOTCHI-17: the lock burns red while a locked recording runs. */
+    static bool shown_locked;
+    bool locked = muse_state_recording_locked();
+    if (locked != shown_locked) {
+        shown_locked = locked;
+        set_icon_color(s_lock_icon, locked ? 0xff4040 : COLOR_DIM);
     }
 
     /* Ring: phase progress while listening/speaking, a spinner while thinking. */
