@@ -66,7 +66,7 @@ class SplitTalkContract(unittest.TestCase):
 
     def test_countdown_caption(self):
         voice = read("muse_voice.c")
-        self.assertIn("LOCKED REC %.0fs LEFT - TAP TO SEND", voice)
+        self.assertIn("REC %.0fs LEFT - TAP SEND / X CANCEL", voice)
         self.assertIn("muse_state_set_recording_locked(locked)", voice)
         self.assertIn("muse_state_set_recording_locked(false)", voice)
 
@@ -105,7 +105,7 @@ class SplitTalkContract(unittest.TestCase):
         ui = read("muse_ui.c")
         self.assertIn("LV_ALIGN_BOTTOM_LEFT", ui)
         self.assertIn("LV_ALIGN_BOTTOM_RIGHT", ui)
-        self.assertIn("make_lock(face, 22)", ui)
+        self.assertIn("make_lock(face, SPLIT_ICON_PX)", ui)
         self.assertIn("muse_state_recording_locked()", ui)
 
     def test_gotchi_only(self):
@@ -116,5 +116,37 @@ class SplitTalkContract(unittest.TestCase):
         self.assertLess(guard, lock)
 
 
+class IconsCancel(unittest.TestCase):
+    def test_icons_visible_safe_area(self):
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        self.assertIn("#define SPLIT_ICON_PX 34", ui)
+        self.assertIn("#define SPLIT_ICON_INSET 26", ui)
+        self.assertIn("icon_disc(s_lock_icon)", ui)
+        self.assertIn("icon_disc(s_talk_icon)", ui)
+    def test_cancel_discards(self):
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        voice = (ROOT / "components/muse/muse_voice.c").read_text()
+        self.assertIn("LV_SYMBOL_CLOSE", ui)
+        self.assertIn("muse_input_touch_cancel()", ui)
+        self.assertIn("MUSE_LOCK_CANCEL", voice)
+        self.assertIn('"CANCELLED, NOT SENT"', voice)
+
+class RecordingAnimation(unittest.TestCase):
+    def test_animation_both_modes(self):
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        # Pulsing ring on the active icon, red locked / accent talk.
+        self.assertIn("make_rec_ring(face, s_lock_icon)", ui)
+        self.assertIn("make_rec_ring(face, s_talk_icon)", ui)
+        self.assertIn("locked ? s_rec_ring_lock : s_rec_ring_talk", ui)
+        self.assertIn("locked ? 0xff4040 : accent", ui)
+        # Level waveform bars + time bar: countdown locked, progress talk.
+        self.assertIn("#define REC_BARS 7", ui)
+        self.assertIn("s_level", ui)
+        self.assertIn("locked ? 1.0f - frac : frac", ui)
+        # Only while listening; hidden again afterwards.
+        self.assertIn("mode == MUSE_MODE_LISTENING && s_rec_bar", ui)
+
+
 if __name__ == "__main__":
     unittest.main()
+
