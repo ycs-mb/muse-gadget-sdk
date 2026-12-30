@@ -1446,6 +1446,7 @@ void muse_settings_ui_close(bool reopen)
     if (!s_current) {
         return;   /* not built on this board */
     }
+    s_reopen = NULL;
     s_reopen_scroll = reopen ? LV_MAX(lv_obj_get_scroll_y(lv_obj_get_child(s_current, -1)), 0) : -1;
     for (int i = 0; i < PAGE_COUNT; i++) {
         if (reopen && *PAGES[i]->obj && *PAGES[i]->obj == s_current) {

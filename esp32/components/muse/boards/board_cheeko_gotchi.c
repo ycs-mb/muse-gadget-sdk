@@ -75,6 +75,8 @@ static const char *TAG = "board";
 #define ACCEL_ADDR 0x19            /* SC7A20 or LIS2DH12: same registers and scale */
 #define ACCEL_I2C_HZ 100000
 #define ACCEL_POLL_MS 200
+#define ACCEL_TIMEOUT_MS 5         /* a reading takes about 1 ms; LVGL waits for it */
+#define ACCEL_RETRY_MS 1000        /* after a failed one, so a dead sensor costs LVGL little */
 
 #define I2S_MCLK GPIO_NUM_5
 #define I2S_BCLK GPIO_NUM_15
@@ -434,7 +436,10 @@ static esp_err_t accel_init(void)
  * rows and columns. Reversing the rows (MY) puts the visible window 24 lines
  * into the 320-line GRAM. The panel finishes a queued draw before it takes the
  * new order. Touch reports in the keys-on-top frame, which LVGL's rotation
- * turns to match. The hints follow the keys round: Vol+ and the middle one.
+ * turns to match. An entry is the edge of that frame that's up, and its name
+ * says where the keys are then: right edge up, they're on the left.
+ * The hints follow the keys round: Vol+ and the middle one.
+ * tests/test_muse_gotchi_motion.py checks the table.
  */
 typedef struct {
     const char *name;
@@ -476,7 +481,8 @@ static bool auto_turn(void)
     }
     next_ms = now_ms + ACCEL_POLL_MS;
     uint8_t reg = 0x28 | 0x80, d[6];   /* OUT_X_L, counting up */
-    if (i2c_master_transmit_receive(s_accel, &reg, 1, d, sizeof(d), 20) != ESP_OK) {
+    if (i2c_master_transmit_receive(s_accel, &reg, 1, d, sizeof(d), ACCEL_TIMEOUT_MS) != ESP_OK) {
+        next_ms = now_ms + ACCEL_RETRY_MS;
         return false;
     }
     int mg[3];

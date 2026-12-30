@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shlex
 import shutil
 import struct
@@ -143,6 +144,99 @@ class GotchiMotionTest(unittest.TestCase):
         down = UPRIGHT[BOTTOM]
         out = self.run_harness([(0, down), (10000, down), (10200, down), (10400, down), (10600, down)])
         self.assertEqual([r[3] for r in out], [TOP, TOP, TOP, TOP, BOTTOM])
+
+
+class GotchiTurnTableTest(unittest.TestCase):
+    """The panel, touch and hints in s_turns, against the one way up seen on the glass.
+
+    MADCTL's MX and MY reverse the panel's own columns and rows, whether or not
+    MV exchanges them. The makers' two setups agree: portrait, nothing reversed
+    and no gap (hardware_test/main/cheeko_self_test.c), and landscape, MV and MY
+    with a gap of 24. So lines 0 to 295 of the 320 are the ones on the glass.
+    """
+
+    PANEL_W, PANEL_H, GRAM_H = 240, 296, 320
+    EDGES = ("TOP", "BOTTOM", "RIGHT", "LEFT")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = (ROOT / "components/muse/boards/board_cheeko_gotchi.c").read_text()
+        hint = r"\{\s*LV_ALIGN_(\w+), (-?\d+), (-?\d+)\s*\}"
+        rows = re.findall(
+            r'\[GOTCHI_(\w+)_UP\] = \{\s*"[^"]+", (\w+), (\w+), (\w+), (\w+), (\w+), LV_DISPLAY_ROTATION_(\d+),\s*'
+            + hint + r",\s*" + hint, source)
+        gap = {"0": 0, "LCD_GAP": int(re.search(r"#define LCD_GAP (\d+)", source).group(1))}
+        cls.turns = {}
+        for edge, swap, mx, my, gap_x, gap_y, rotation, *hints in rows:
+            cls.turns[edge] = {
+                "swap": swap == "true", "mx": mx == "true", "my": my == "true",
+                "gap": (gap[gap_x], gap[gap_y]), "rotation": int(rotation),
+                "talk": (hints[0], int(hints[1]), int(hints[2])), "aux": (hints[3], int(hints[4]), int(hints[5])),
+            }
+
+    def size(self, turn) -> tuple[int, int]:
+        return (self.PANEL_H, self.PANEL_W) if turn["swap"] else (self.PANEL_W, self.PANEL_H)
+
+    def glass(self, turn, x: int, y: int) -> tuple[int, int]:
+        """The panel's own column and row for a pixel of the picture."""
+        col, row = x + turn["gap"][0], y + turn["gap"][1]
+        if turn["swap"]:
+            col, row = row, col
+        return (self.PANEL_W - 1 - col if turn["mx"] else col, self.GRAM_H - 1 - row if turn["my"] else row)
+
+    def touched(self, turn, x: int, y: int) -> tuple[int, int]:
+        """LVGL 9.5's lv_display_rotate_point, from the keys-on-top frame the touch chip reports in."""
+        w, h = self.PANEL_H, self.PANEL_W
+        return {0: (x, y), 90: (h - y - 1, x), 180: (w - x - 1, h - y - 1), 270: (y, w - x - 1)}[turn["rotation"]]
+
+    def points(self):
+        return [(x, y) for x in (0, 1, 100, 294, 295) for y in (0, 1, 70, 238, 239)]
+
+    def test_every_edge_is_listed(self) -> None:
+        self.assertEqual(tuple(self.turns), self.EDGES)
+
+    def test_keys_on_top_is_the_way_seen_on_the_device(self) -> None:
+        top = self.turns["TOP"]
+        self.assertEqual((top["swap"], top["mx"], top["my"], top["gap"], top["rotation"]),
+                         (True, False, True, (24, 0), 0))
+
+    def test_the_makers_portrait_has_the_right_edge_up(self) -> None:
+        right = self.turns["RIGHT"]
+        self.assertEqual((right["swap"], right["mx"], right["my"], right["gap"]), (False, False, False, (0, 0)))
+
+    def test_a_tap_lands_on_the_pixel_under_the_finger(self) -> None:
+        for edge, turn in self.turns.items():
+            for x, y in self.points():
+                with self.subTest(edge=edge, x=x, y=y):
+                    self.assertEqual(self.glass(turn, *self.touched(turn, x, y)), self.glass(self.turns["TOP"], x, y))
+
+    def test_the_picture_fills_the_glass(self) -> None:
+        for edge, turn in self.turns.items():
+            w, h = self.size(turn)
+            corners = {self.glass(turn, x, y) for x in (0, w - 1) for y in (0, h - 1)}
+            with self.subTest(edge=edge):
+                self.assertEqual(corners, {(0, 0), (0, 295), (239, 0), (239, 295)})
+
+    def test_the_named_edge_is_the_top_of_the_picture(self) -> None:
+        # The middle of each edge of the keys-on-top picture.
+        middles = {"TOP": (148, 0), "BOTTOM": (148, 239), "RIGHT": (295, 120), "LEFT": (0, 120)}
+        for edge, turn in self.turns.items():
+            with self.subTest(edge=edge):
+                self.assertEqual(self.touched(turn, *middles[edge])[1], 0)
+
+    def test_the_hints_are_beside_their_keys(self) -> None:
+        # The keys are along the keys-on-top edge: the middle one, and Vol+ on its right.
+        for edge, turn in self.turns.items():
+            w, h = self.size(turn)
+            for name, key in (("talk", (295, 0)), ("aux", (148, 0))):
+                align, dx, dy = turn[name]
+                if align == "DEFAULT":
+                    continue
+                x = (0 if "LEFT" in align else w - 1 if "RIGHT" in align else w // 2) + dx
+                y = (0 if "TOP" in align else h - 1 if "BOTTOM" in align else h // 2) + dy
+                kx, ky = self.touched(turn, *key)
+                with self.subTest(edge=edge, hint=name):
+                    self.assertLessEqual(abs(x - kx) + abs(y - ky), 40)
 
 
 if __name__ == "__main__":

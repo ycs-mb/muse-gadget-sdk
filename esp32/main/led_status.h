@@ -59,6 +59,9 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels);
 // The image is complete: e-paper refreshes now, and returns once it has
 // (a second or two). LCDs have shown each draw already.
 void led_status_draw_done(void);
+// Around an image's download, from asking the size to the last draw: a screen
+// that turns with the device keeps its size meanwhile.
+void led_status_hold_screen(bool hold);
 // Clear the image and bring back the animation and title.
 void led_status_show_animation(void);
 

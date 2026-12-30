@@ -130,7 +130,7 @@ static SemaphoreHandle_t s_image_mutex;
 static uint16_t *s_image_buf;
 static lv_area_t s_image_area;
 static bool s_image_dirty;
-static int s_image_w, s_image_h;    /* the screen when its size was last asked: an image is made to fit */
+static bool s_image_hold;   /* one is downloading, made to fit the screen as it is */
 static bool s_ready;
 
 static float s_level;
@@ -499,6 +499,19 @@ static void set_icon_color(lv_obj_t *icon, uint32_t color)
     }
 }
 
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+/* A split-talk icon goes in its half's bottom corner, or above Vol+'s icon when
+ * the key is in that corner too. */
+static void place_corner_icon(lv_obj_t *icon, lv_align_t corner, int x)
+{
+    if (muse_board->talk_hint.align == corner) {
+        lv_obj_align_to(icon, s_mic_icon, LV_ALIGN_OUT_TOP_MID, 0, -8);
+    } else {
+        lv_obj_align(icon, corner, x, -6);
+    }
+}
+#endif
+
 /* Icons beside the physical buttons, in place of an instruction caption. */
 static void build_button_icons(lv_obj_t *face)
 {
@@ -509,10 +522,10 @@ static void build_button_icons(lv_obj_t *face)
 #ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
     /* CGOTCHI-17 split talk: lock bottom-left, mic bottom-right. */
     s_lock_icon = make_lock(face, 22);
-    lv_obj_align(s_lock_icon, LV_ALIGN_BOTTOM_LEFT, 8, -6);
+    place_corner_icon(s_lock_icon, LV_ALIGN_BOTTOM_LEFT, 8);
     set_icon_color(s_lock_icon, COLOR_DIM);
     s_talk_icon = make_mic(face, 22);
-    lv_obj_align(s_talk_icon, LV_ALIGN_BOTTOM_RIGHT, -8, -6);
+    place_corner_icon(s_talk_icon, LV_ALIGN_BOTTOM_RIGHT, -8);
     set_icon_color(s_talk_icon, COLOR_DIM);
 #endif
 
@@ -1153,10 +1166,10 @@ static void image_sync(void)
     if (s_image_buf && !s_image_dsc.data) {
         s_image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
         s_image_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-        s_image_dsc.header.w = s_image_w;
-        s_image_dsc.header.h = s_image_h;
-        s_image_dsc.header.stride = s_image_w * sizeof(uint16_t);
-        s_image_dsc.data_size = (size_t)s_image_w * s_image_h * sizeof(uint16_t);
+        s_image_dsc.header.w = s_w;
+        s_image_dsc.header.h = s_h;
+        s_image_dsc.header.stride = s_w * sizeof(uint16_t);
+        s_image_dsc.data_size = (size_t)s_w * s_h * sizeof(uint16_t);
         s_image_dsc.data = (const uint8_t *)s_image_buf;
         muse_menu_close();
         lv_image_set_src(s_image, &s_image_dsc);
@@ -1211,7 +1224,7 @@ static void build_overlays(void)
         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_align(d, LV_ALIGN_BOTTOM_MID, i ? 8 : -8, -14);
 #if MUSE_FACE
-        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, i ? -10 : -26, -14);   /* beside the chin */
+        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, i ? -38 : -54, -14);   /* between the chin and the split-talk mic */
 #endif
         s_dots[i] = d;
     }
@@ -1656,7 +1669,7 @@ static void build_ui(void)
     build_overlays();
 }
 
-/* Builds everything again for the board's new size and hints. */
+/* Builds everything again for the new size_layout and the board's new hints. */
 static void rebuild_ui(void)
 {
     bool settings = s_tv && lv_tileview_get_tile_active(s_tv) == s_settings;
@@ -1673,7 +1686,6 @@ static void rebuild_ui(void)
     s_caption_version = 0;
     s_next_power_update = s_next_settings_tick = 0;
 
-    size_layout();
     build_ui();
     if (settings) {
         lv_obj_update_layout(s_tv);
@@ -1682,14 +1694,21 @@ static void rebuild_ui(void)
 }
 
 /* The picture turns with the device, but not under a finger, while recording or
- * typing, or while a downloaded image (drawn for one way up) is showing. */
+ * typing, or while an image (drawn for one way up) is downloading or showing. */
 static void update_turn(muse_mode_t mode)
 {
-    if (!muse_board->auto_turn || mode == MUSE_MODE_LISTENING || s_image_buf || muse_settings_ui_typing() ||
+    if (!muse_board->auto_turn || mode == MUSE_MODE_LISTENING || muse_settings_ui_typing() ||
         (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED)) {
         return;
     }
-    if (muse_board->auto_turn()) {
+    /* A download asks the size from its own task: before the turn or after, not halfway. */
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    bool turned = !s_image_buf && !s_image_hold && muse_board->auto_turn();
+    if (turned) {
+        size_layout();
+    }
+    xSemaphoreGive(s_image_mutex);
+    if (turned) {
         rebuild_ui();
         ESP_LOGI(TAG, "turned: %dx%d", s_w, s_h);
     }
@@ -1819,8 +1838,6 @@ static void frame_tick(lv_timer_t *timer)
 esp_err_t muse_ui_start(void)
 {
     size_layout();
-    s_image_w = s_w;
-    s_image_h = s_h;
 
     lv_display_t *disp = muse_board->display_start(&s_indev);
     if (!disp) {
@@ -1870,25 +1887,21 @@ bool muse_ui_image_size(int *w, int *h)
         return false;
     }
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
-    if (!s_image_buf) {
-        s_image_w = s_w;
-        s_image_h = s_h;
-    }
-    *w = s_image_w;
-    *h = s_image_h;
+    *w = s_w;
+    *h = s_h;
     xSemaphoreGive(s_image_mutex);
     return true;
 }
 
 bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
 {
-    if (!s_ready || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > s_image_w || y + h > s_image_h) {
+    if (!s_ready || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > s_w || y + h > s_h) {
         return false;
     }
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     if (!s_image_buf) {
         /* The first rectangle of an image: a black screen to draw onto. */
-        s_image_buf = heap_caps_calloc((size_t)s_image_w * s_image_h, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        s_image_buf = heap_caps_calloc((size_t)s_w * s_h, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
         if (!s_image_buf) {
             xSemaphoreGive(s_image_mutex);
             return false;
@@ -1898,7 +1911,7 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     }
     const uint8_t *src = (const uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
-        uint16_t *dst = s_image_buf + (size_t)(y + row) * s_image_w + x;
+        uint16_t *dst = s_image_buf + (size_t)(y + row) * s_w + x;
         for (int i = 0; i < w; i++, src += 2) {
             dst[i] = (uint16_t)(src[0] << 8 | src[1]);
         }
@@ -1915,6 +1928,16 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     }
     xSemaphoreGive(s_image_mutex);
     return true;
+}
+
+void muse_ui_image_hold(bool hold)
+{
+    if (!s_ready) {
+        return;
+    }
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    s_image_hold = hold;
+    xSemaphoreGive(s_image_mutex);
 }
 
 void muse_ui_image_hide(void)

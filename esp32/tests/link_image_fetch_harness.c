@@ -253,7 +253,21 @@ void *heap_caps_malloc(size_t size, int caps) {
     return malloc(size);
 }
 
+static bool g_held;          // the screen must keep its size
+static int g_unheld_draws;
+
+void led_status_hold_screen(bool hold) {
+    CHECK(hold != g_held, "the hold was %s twice", hold ? "taken" : "released");
+    g_held = hold;
+}
+
+// Until it's held, the screen may turn: the size asked first is out of date.
 bool led_status_display_info(int *width, int *height) {
+    if (!g_held) {
+        *width = WIDTH / 2;
+        *height = HEIGHT * 2;
+        return true;
+    }
     *width = WIDTH;
     *height = HEIGHT;
     return true;
@@ -266,6 +280,7 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
     (void)y;
     (void)w;
     (void)pixels;
+    g_unheld_draws += !g_held;
     g_rows_drawn += h;
     return true;
 }
@@ -312,6 +327,7 @@ static void fetch(const char *url) {
     CHECK(image_fetch_start(url, 0, on_done, NULL, &code, &message),
           "start %s refused: %s", url, message ? message : "");
     CHECK(g_done, "download did not finish");
+    CHECK(!g_held, "still held after the download");
 }
 
 static void expect_failure(const char *message) {
@@ -391,7 +407,24 @@ static void test_slow_redirect_chain_stops_at_the_limit(void) {
     CHECK(g_max_timeout_overrun_us == 0, "an open could block past the deadline");
 }
 
+static void test_the_screen_is_held_for_the_download(void) {
+    reset_server();
+    add_response((response_t){.status = 200, .body_len = 6 * ROW_BYTES});
+    fetch("http://host/img");
+    CHECK(g_result.ok, "%s", g_result.message);
+    CHECK(g_result.width == WIDTH, "used the size from before the hold: %d", g_result.width);
+    CHECK(g_unheld_draws == 0, "%d draws while the screen could turn", g_unheld_draws);
+    CHECK(!g_held, "still held after the download");
+
+    // Refused: a row that was on the screen as it was before.
+    const char *code = NULL, *message = NULL;
+    CHECK(!image_fetch_start("http://host/img", HEIGHT, on_done, NULL, &code, &message), "row %d taken", HEIGHT);
+    CHECK(code && strcmp(code, "invalid_params") == 0, "code %s", code ? code : "none");
+    CHECK(!g_held, "still held after a refusal");
+}
+
 int main(void) {
+    test_the_screen_is_held_for_the_download();
     test_http_redirect_to_https_is_refused();
     test_https_redirect_to_http_is_refused();
     test_scheme_check_ignores_case();
