@@ -93,17 +93,8 @@ menu "ESP32 Device SDK"
         default n
         help
             Check the release URL every hour and install a newer release while
-            the device is idle and on USB or above 50% battery. A release that
-            has been connected to Muse for a day is remembered; if a later one
-            then turns out bad, that release is downloaded again. This replaces
-            the bootloader's rollback to the other app slot.
-
-    config HOMEHUB_OTA_ROLLBACK_URL_PREFIX
-        string "Release image of one version (HTTPS URL up to the version)"
-        depends on HOMEHUB_OTA_AUTO
-        default ""
-        help
-            The version and then /gotchi2.bin are added to it.
+            the device is idle, connected to Muse, and on USB or above 50%
+            battery.
 
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"

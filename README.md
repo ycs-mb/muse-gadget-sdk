@@ -154,18 +154,9 @@ You can add another Wi-Fi network directly on the device under **Settings > Wi-F
 
 On a device already running a signed release build, **Settings > Update** installs the latest approved release. Releases are signed, and firmware refuses older versions even when a downgrade is forced. The saved device token persists across updates, so update images carry no token.
 
-A release build also updates itself. It checks every hour and installs a newer release when it is idle, has Wi-Fi, has phone-setup Bluetooth off, and is on a computer's USB port or above 50% battery. An unknown battery level counts as too low. (V2 can't see a wall charger, so there the battery level decides.) The restart waits for the same conditions, except Wi-Fi. Each version is downloaded three times at most. If three checks in a row can't reach a release at all, it checks once a day until one does.
+A release build also updates itself. It checks every hour and installs a newer release when it is idle, connected to Muse, has phone-setup Bluetooth off, and is on a computer's USB port or above 50% battery. An unknown battery level counts as too low. (V2 can't see a wall charger, so there the battery level decides.) The restart waits for the same conditions, except the connection. Each version is downloaded three times at most; after that, only a higher one is, unless you use **Settings > Update**. If three checks in a row can't reach a release at all, it checks once a day until one does.
 
-A release that has been connected to Muse for 24 hours in all becomes the **stable** one; time offline doesn't count. Automatic updates start once there is a stable release, so there is always one to go back to. Until then, use **Settings > Update**. (With its screen off on battery, the device leaves Wi-Fi, so the 24 hours pass fastest on a computer's USB port.)
-
-If a newer release then turns out bad, the device downloads the stable one again from GitHub and won't install the bad one by itself. A release is bad if:
-
-- it crashes twice with less than 10 minutes of running between; or
-- Muse answers it for 5 minutes, but the release has never managed to open a session. Muse not answering is an outage, and changes nothing.
-
-This is the only downgrade allowed, and only to that exact signed image (version and SHA-256), so don't delete old releases. The copy in the other app slot isn't used: the bootloader goes back to it only if a new image dies before it can take over, and the device then downloads the stable release if that copy isn't it.
-
-Limits: a release that keeps crashing before Wi-Fi is up can't download anything, and needs a USB flash; one that can't reach Muse at all stays until a newer release fixes it; and a hang that doesn't crash is not detected.
+After any update, the bootloader goes back to the previous version if the new one restarts before it has connected to Muse, or doesn't connect within 5 minutes. Once it has connected, the device doesn't go back by itself: if that release turns out bad, it needs a newer release or a USB flash.
 
 A device must already be running a signed release build to accept signed updates. If you built your own firmware, update by rebuilding and flashing over USB, or set up your own signing key and release workflow.
 

@@ -17,7 +17,6 @@
 #pragma once
 
 #include <stdbool.h>
-#include <stdint.h>
 
 typedef enum {
     OTA_RESULT_APPLIED,   // written + verified; device will reboot shortly
@@ -50,19 +49,17 @@ bool ota_is_enabled(void);
 // task; force cannot override this setting.
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
 
-// For automatic updates (CGOTCHI-18). Nothing a phone or the server sends
-// reaches this.
-typedef struct {
-    // Set both to install exactly this release, even an older one: the image's
-    // version and its app's ELF SHA-256 must match. Its signature is checked as
-    // for any update.
-    const char *exact_version;
-    const uint8_t *exact_sha256;
-    // Asked before downloading a newer version; false skips it. May be NULL.
-    bool (*accept)(const char *version, void *user);
-} ota_policy_t;
+// For automatic updates (CGOTCHI-18). As ota_start() without `force`, but:
+// - a newer version must have a higher number, not just another suffix;
+// - `accept` is asked before downloading it, and false skips it;
+// - OTA_RESULT_APPLIED leaves the restart to the caller (ota_restart()).
+// `accept` is required, and both callbacks get `user`.
+void ota_start_automatic(const char *url, bool (*accept)(const char *version, void *user),
+                         ota_status_cb cb, void *user);
 
-// ota_start() without `force`, under `policy`, which is copied. Callbacks get
-// `user`. Differs in two ways: a newer version must have a higher number, not
-// just another suffix; and OTA_RESULT_APPLIED leaves the restart to the caller.
-void ota_start_policy(const char *url, const ota_policy_t *policy, ota_status_cb cb, void *user);
+// Whether an update is running, whoever started it.
+bool ota_is_busy(void);
+
+// Restarts into an installed release. Returns if an update is running instead,
+// which it would cut off.
+void ota_restart(void);

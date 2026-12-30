@@ -134,8 +134,6 @@ static noise_ctrl_agent_name_cb s_agent_name_cb = nullptr;
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
 static volatile bool s_connected = false;
-static bool s_answered = false;             // this attempt: Muse took part in the handshake
-static volatile bool s_unusable = false;    // noise_ctrl_is_unusable()
 static std::atomic<bool> s_running{false};
 static std::atomic<bool> s_power_save{false};
 // link.register request id for the current session, and whether its reply has
@@ -691,7 +689,6 @@ static bool noise_handshake(esp_tls_t *tls, ClientSession &session,
         return false;
     }
     ESP_LOGI(TAG, "handshake msg2 received (%d bytes)", (int)msg2_len);
-    s_answered = true;
 
     uint8_t peer_extra[256];
     size_t peer_extra_written = 0;
@@ -1941,8 +1938,6 @@ static session_result_t run_session(stack_monitor_t *stack) {
     }
 
     s_connected = true;
-    s_answered = false;
-    s_unusable = false;
     notify_status("ws_connected");
 
     HeaderView hdr_storage[16];
@@ -2241,9 +2236,7 @@ static void noise_ctrl_task(void *arg) {
             continue;
         }
         uint64_t t0 = esp_timer_get_time();
-        s_answered = false;
         session_result_t result = run_session(&stack);
-        s_unusable = s_answered;
         uint64_t up_ms = (esp_timer_get_time() - t0) / 1000;
         if (update_reconnect_policy(result, up_ms, &backoff, &short_failures)) {
             notify_status("ws_refresh_needed");
@@ -2256,7 +2249,6 @@ static void noise_ctrl_task(void *arg) {
         stack_monitor_record(&stack);
         reconnect_delay(backoff);
     }
-    s_unusable = false;
     stack_monitor_record(NULL);
     s_task = nullptr;
     vTaskDelete(nullptr);
@@ -2365,10 +2357,6 @@ extern "C" void noise_ctrl_disconnect(void) {
 
 extern "C" bool noise_ctrl_is_connected(void) {
     return s_connected;
-}
-
-extern "C" bool noise_ctrl_is_unusable(void) {
-    return s_unusable;
 }
 
 extern "C" bool noise_ctrl_is_running(void) {

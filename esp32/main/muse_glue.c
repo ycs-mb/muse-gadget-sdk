@@ -430,17 +430,11 @@ static void auto_inputs(au_inputs_t *out)
 {
     muse_mode_t mode = muse_state_mode(NULL);
     muse_power_t power = muse_state_power();
-    // An update the user started counts as busy: one at a time.
-    bool updating = s_update == MUSE_UPDATE_RUNNING || s_update == MUSE_UPDATE_INSTALLED;
     bool talking = mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING
                    || mode == MUSE_MODE_SPEAKING || muse_state_recording_locked();
     *out = (au_inputs_t){
-        // Not while setup is undone: no Muse then is no fault of the release.
-        .wifi = wifi_mgr_is_connected() && config_setup_complete(),
         .muse = noise_ctrl_is_connected(),
-        .muse_unusable = noise_ctrl_is_unusable(),
-        .quiet = !talking,
-        .idle = !talking && !updating && mode != MUSE_MODE_BOOT && mode != MUSE_MODE_OFF
+        .idle = !talking && !ota_is_busy() && mode != MUSE_MODE_BOOT && mode != MUSE_MODE_OFF
                 && (muse_state_asleep()
                     || (!muse_ui_in_settings() && muse_state_idle_secs() >= AUTO_UNTOUCHED_S))
                 && !muse_voice_notes_waiting(),

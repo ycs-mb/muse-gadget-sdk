@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Automatic updates: when to check, when a release is stable, when to go back."""
+"""Automatic updates: when to check, what to install, when to restart."""
 
 from __future__ import annotations
 
@@ -51,7 +51,6 @@ class AutoUpdateTest(unittest.TestCase):
             (Path(name) / "sdkconfig.h").write_text(
                 "#define CONFIG_HOMEHUB_OTA_AUTO 1\n"
                 '#define CONFIG_HOMEHUB_OTA_RELEASE_URL "https://example.com/latest/gotchi2.bin"\n'
-                '#define CONFIG_HOMEHUB_OTA_ROLLBACK_URL_PREFIX "https://example.com/gotchi2-v"\n'
             )
             # Type-check log arguments without printing or making them unused.
             (Path(name) / "esp_log.h").write_text(

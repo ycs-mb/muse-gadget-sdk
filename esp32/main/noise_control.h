@@ -88,11 +88,6 @@ bool noise_ctrl_reconnect(const char *network_ssid);
 
 bool noise_ctrl_is_connected(void);
 
-// The last attempt at a session failed although Muse took part in the handshake.
-// So neither the network nor a Muse that's down is to blame, as far as can be
-// told from here. False while connected, and after any other failure.
-bool noise_ctrl_is_unusable(void);
-
 // From noise_ctrl_connect() until noise_ctrl_disconnect(), connected or not:
 // the session reconnects by itself meanwhile.
 bool noise_ctrl_is_running(void);

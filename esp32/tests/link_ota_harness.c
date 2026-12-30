@@ -15,7 +15,6 @@
  */
 
 #include <assert.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -194,46 +193,52 @@ static void attempt(const char *version, bool force, ota_result_t expected) {
 
 static int asked;
 static bool accept_it(const char *version, void *user) {
-    assert(user == &callbacks);
+    assert(user == &callbacks && ota_is_busy() && downloads == 0);
     asked++;
     return strcmp(version, "1000.0.0") == 0;
 }
 
-static void policy_attempt(const char *version, const ota_policy_t *policy, ota_result_t expected) {
+static void automatic_attempt(const char *version, int expected_asked, ota_result_t expected) {
     snprintf(incoming.version, sizeof(incoming.version), "%s", version);
     downloads = aborts = reboots = callbacks = asked = 0;
-    ota_start_policy("https://example.com/update.bin", policy, on_result, &callbacks);
+    ota_start_automatic("https://example.com/update.bin", accept_it, on_result, &callbacks);
+    assert(ota_is_busy());
+    ota_restart();      // would cut it off
+    assert(reboots == 0);
     TaskFunction_t task = pending_task;
     pending_task = NULL;
     task(pending_arg);
-    assert(callbacks == 1 && last_result == expected);
+    assert(callbacks == 1 && last_result == expected && asked == expected_asked);
     assert(downloads == (expected == OTA_RESULT_APPLIED));
-    assert(reboots == 0);   // the caller picks the moment
+    assert(reboots == 0 && !ota_is_busy());     // the caller picks the moment
 }
 
-static void policy_tests(void) {
+static void automatic_tests(void) {
     snprintf(running.version, sizeof(running.version), "999.2.0");
-    memset(incoming.app_elf_sha256, 7, sizeof(incoming.app_elf_sha256));
-    uint8_t sha[32];
-    memset(sha, 7, sizeof(sha));
-    // Exactly the release asked for, though it is older.
-    ota_policy_t back = { .exact_version = "999.1.0", .exact_sha256 = sha };
-    policy_attempt("999.1.0", &back, OTA_RESULT_APPLIED);
-    policy_attempt("999.0.9", &back, OTA_RESULT_FAILED);
-    policy_attempt("999.3.0", &back, OTA_RESULT_FAILED);
-    sha[31] = 8;   // same number, another build
-    policy_attempt("999.1.0", &back, OTA_RESULT_FAILED);
-
-    ota_policy_t ahead = { .accept = accept_it };
-    policy_attempt("1000.0.0", &ahead, OTA_RESULT_APPLIED);
-    assert(asked == 1);
-    policy_attempt("1001.0.0", &ahead, OTA_RESULT_SKIPPED);
+    automatic_attempt("1000.0.0", 1, OTA_RESULT_APPLIED);
+    automatic_attempt("1001.0.0", 1, OTA_RESULT_SKIPPED);
     // Older, or the same number in other words: never asked.
     static const char *const not_newer[] = { "999.1.0", "999.2.0", "999.2.0-1-gabc", "v999.2.0", "999.2" };
     for (size_t i = 0; i < sizeof(not_newer) / sizeof(not_newer[0]); i++) {
-        policy_attempt(not_newer[i], &ahead, OTA_RESULT_SKIPPED);
-        assert(asked == 0);
+        automatic_attempt(not_newer[i], 0, OTA_RESULT_SKIPPED);
     }
+
+    // Nor does the restart cut off one started from the phone or by the server.
+    snprintf(incoming.version, sizeof(incoming.version), "1000.0.0");
+    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    ota_restart();
+    assert(ota_is_busy() && reboots == 0);
+    finish_result = ESP_FAIL;
+    TaskFunction_t task = pending_task;
+    pending_task = NULL;
+    task(pending_arg);
+    assert(!ota_is_busy() && reboots == 0);
+    ota_restart();
+    assert(reboots == 1);
+    // On the device it has restarted; until then no update can start.
+    callbacks = 0;
+    ota_start("https://example.com/update.bin", false, on_result, &callbacks);
+    assert(!pending_task && callbacks == 1 && last_result == OTA_RESULT_FAILED);
 }
 
 // Each failed connection must be followed by a fresh lookup, up to a limit.
@@ -286,7 +291,7 @@ int main(void) {
     finish_result = ESP_FAIL;
     attempt("1000.0.0", false, OTA_RESULT_FAILED);
     finish_result = ESP_OK;
-    policy_tests();
+    automatic_tests();
 #else
     // No network, task or flash fakes are linked in this configuration.
     // A dependency on any of those operations would fail the link.

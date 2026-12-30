@@ -29,8 +29,5 @@ typedef struct {
     void (*busy)(bool busy);    // checking or downloading: keep Wi-Fi on
 } auto_update_ops_t;
 
-// Early in boot, after NVS is up: counts a crash before anything else can, and
-// from here on keeps the bootloader from going back to the other app slot.
-void auto_update_boot(void);
 // Once the device can report its state. `ops` must stay valid.
 void auto_update_start(const auto_update_ops_t *ops);

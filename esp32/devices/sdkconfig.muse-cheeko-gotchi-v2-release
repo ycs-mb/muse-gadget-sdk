@@ -19,6 +19,5 @@
 CONFIG_HOMEHUB_OTA_ENABLED=y
 CONFIG_HOMEHUB_OTA_RELEASE_URL="https://github.com/ycs-mb/muse-gadget-sdk/releases/latest/download/gotchi2.bin"
 CONFIG_HOMEHUB_OTA_AUTO=y
-CONFIG_HOMEHUB_OTA_ROLLBACK_URL_PREFIX="https://github.com/ycs-mb/muse-gadget-sdk/releases/download/gotchi2-v"
 CONFIG_HOMEHUB_DEV_BUILD=n
 CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n
