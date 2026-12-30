@@ -23,9 +23,10 @@
 
 /*
  * Which way up the CGotchi is held, from its accelerometer: an SC7A20 or the
- * register-compatible LIS2DH12. The scale and axes are the vendor's (Cgotchi
+ * register-compatible LIS2DH12. The scale and V1's axes are the vendor's (Cgotchi
  * repo, branch store-public-deploy, sc7a20htr.cpp and
- * boards/cheeko-gotchi/sensor_peripheral.cpp).
+ * boards/cheeko-gotchi/sensor_peripheral.cpp). On V2 the chip sits a quarter
+ * turn from that: its axes were read on the device, held each way up.
  */
 
 /* The six bytes from OUT_X_L to mg as the landscape picture sees them: X right,
@@ -36,8 +37,13 @@ static inline void gotchi_motion_decode(const uint8_t d[6], int mg[3])
     for (int i = 0; i < 3; i++) {
         raw[i] = (int16_t)(d[2 * i + 1] << 8 | d[2 * i]) >> 4;   /* 12 bits, 1 mg each */
     }
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+    mg[0] = raw[0];
+    mg[1] = -raw[1];
+#else
     mg[0] = -raw[1];
     mg[1] = -raw[0];
+#endif
     mg[2] = -raw[2];
 }
 

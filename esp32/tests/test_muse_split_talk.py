@@ -82,7 +82,8 @@ class SplitTalkContract(unittest.TestCase):
         self.assertIn("muse_input_touch_lock();", ui)
         # A swipe or the speaker button must not toggle the lock.
         self.assertIn("moved <= 30 && !on_speaker", ui)
-        self.assertIn("TOUCH_LOCK_TAP_MS", ui)
+        # On the device, taps lasted over 350 ms, near the old limit of 500.
+        self.assertIn("#define TOUCH_LOCK_TAP_MS 1500", ui)
 
     def test_face_is_the_active_tile_when_built(self):
         ui = read("muse_ui.c")

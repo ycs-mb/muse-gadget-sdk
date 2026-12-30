@@ -633,7 +633,7 @@ static void on_speaker_event(lv_event_t *e)
  * children take the touch before the face would see it. A hold rather than a
  * press, so a swipe to settings doesn't start a recording. */
 #define TOUCH_TALK_HOLD_MS 350
-#define TOUCH_LOCK_TAP_MS 500   /* a left tap longer than this is a hold, not a lock */
+#define TOUCH_LOCK_TAP_MS 1500   /* a left press longer than this is a resting thumb, not a tap */
 static bool s_touch_talking;
 static lv_timer_t *s_touch_timer;
 static lv_point_t s_touch_start;
