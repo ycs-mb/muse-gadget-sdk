@@ -106,8 +106,15 @@ static lv_obj_t *s_pair_title;
 static lv_obj_t *s_pair_hint;
 static lv_obj_t *s_canvas;
 static lv_obj_t *s_mic_icon;
-static lv_obj_t *s_lock_icon;   /* CGOTCHI-17 corner icon, gotchi only */
 static lv_obj_t *s_talk_icon;   /* CGOTCHI-17 corner mic, gotchi only */
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+static lv_obj_t *s_lock_icon;   /* CGOTCHI-17 corner icon */
+static lv_obj_t *s_cancel_icon; /* CGOTCHI-17 X, shown only while locked */
+#define REC_BARS 7
+static lv_obj_t *s_rec_ring_lock, *s_rec_ring_talk; /* pulsing ring on active icon */
+static lv_obj_t *s_rec_bars[REC_BARS];              /* level waveform, bottom centre */
+static lv_obj_t *s_rec_bar;                         /* countdown (locked) / progress (talk) */
+#endif
 static lv_obj_t *s_ring;
 static lv_obj_t *s_bar;     /* compact layout's stand-in for the ring */
 static lv_obj_t *s_state_lbl;
@@ -500,15 +507,47 @@ static void set_icon_color(lv_obj_t *icon, uint32_t color)
 }
 
 #ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
-/* A split-talk icon goes in its half's bottom corner, or above Vol+'s icon when
- * the key is in that corner too. */
+/* Rounded corners clip the extreme corner: keep split-talk icons well
+ * inside the safe area, on a dark disc so they read over the face. */
+#define SPLIT_ICON_PX 34
+#define SPLIT_ICON_PAD 4   /* the drawing's corners stay inside the disc */
+#define SPLIT_ICON_INSET 26
+#define SPLIT_GLYPH_PX (SPLIT_ICON_PX - 2 * SPLIT_ICON_PAD)
+static void icon_disc(lv_obj_t *icon)
+{
+    lv_obj_set_size(icon, SPLIT_ICON_PX, SPLIT_ICON_PX);
+    lv_obj_set_style_bg_color(icon, lv_color_hex(0x14161e), 0);
+    lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_all(icon, SPLIT_ICON_PAD, 0);
+}
+
+/* A split-talk icon goes in its half's bottom corner, or higher when Vol+'s
+ * icon is in that corner too. */
 static void place_corner_icon(lv_obj_t *icon, lv_align_t corner, int x)
 {
+    int y = -20;
     if (muse_board->talk_hint.align == corner) {
-        lv_obj_align_to(icon, s_mic_icon, LV_ALIGN_OUT_TOP_MID, 0, -8);
-    } else {
-        lv_obj_align(icon, corner, x, -6);
+        y = muse_board->talk_hint.y - lv_obj_get_style_height(s_mic_icon, 0) - 10;
     }
+    lv_obj_align(icon, corner, x, y);
+}
+#endif
+
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+/* Hollow ring centred on an icon; update_status pulses its size/opacity. */
+static lv_obj_t *make_rec_ring(lv_obj_t *face, lv_obj_t *icon)
+{
+    lv_obj_t *ring = lv_obj_create(face);
+    lv_obj_remove_style_all(ring);
+    lv_obj_set_size(ring, SPLIT_ICON_PX + 16, SPLIT_ICON_PX + 16);
+    lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(ring, 4, 0);
+    lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align_to(ring, icon, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(ring, LV_OBJ_FLAG_HIDDEN);
+    return ring;
 }
 #endif
 
@@ -521,12 +560,45 @@ static void build_button_icons(lv_obj_t *face)
     set_mic_color(COLOR_DIM);
 #ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
     /* CGOTCHI-17 split talk: lock bottom-left, mic bottom-right. */
-    s_lock_icon = make_lock(face, 22);
-    place_corner_icon(s_lock_icon, LV_ALIGN_BOTTOM_LEFT, 8);
-    set_icon_color(s_lock_icon, COLOR_DIM);
-    s_talk_icon = make_mic(face, 22);
-    place_corner_icon(s_talk_icon, LV_ALIGN_BOTTOM_RIGHT, -8);
-    set_icon_color(s_talk_icon, COLOR_DIM);
+    s_lock_icon = make_lock(face, SPLIT_GLYPH_PX);
+    icon_disc(s_lock_icon);
+    place_corner_icon(s_lock_icon, LV_ALIGN_BOTTOM_LEFT, SPLIT_ICON_INSET);
+    set_icon_color(s_lock_icon, 0xf2f0ff);
+    s_talk_icon = make_mic(face, SPLIT_GLYPH_PX);
+    icon_disc(s_talk_icon);
+    place_corner_icon(s_talk_icon, LV_ALIGN_BOTTOM_RIGHT, -SPLIT_ICON_INSET);
+    set_icon_color(s_talk_icon, 0xf2f0ff);
+    /* Cancel X, only while locked: on the right, away from tap-to-send, and
+     * under the caption's band (taller upright), which would cover it. */
+    s_cancel_icon = make_label(face, &lv_font_montserrat_28, 0xff4040);
+    lv_label_set_text(s_cancel_icon, LV_SYMBOL_CLOSE);
+    icon_disc(s_cancel_icon);
+    lv_obj_set_style_pad_all(s_cancel_icon, 2, 0);   /* the font's line is taller than a glyph */
+    lv_obj_align(s_cancel_icon, LV_ALIGN_TOP_RIGHT, -SPLIT_ICON_INSET, s_h > s_w ? 78 : 54);
+    lv_obj_add_flag(s_cancel_icon, LV_OBJ_FLAG_HIDDEN);
+    /* Recording animation, hidden until listening: a pulsing ring centred on
+     * the active icon, level bars between the icons, and a time bar along
+     * the bottom. All in rotated coordinates, so they follow the picture. */
+    s_rec_ring_lock = make_rec_ring(face, s_lock_icon);
+    s_rec_ring_talk = make_rec_ring(face, s_talk_icon);
+    for (int i = 0; i < REC_BARS; i++) {
+        lv_obj_t *bar = lv_obj_create(face);
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_size(bar, 6, 8);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(bar, 3, 0);
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(bar, LV_ALIGN_BOTTOM_MID, (i - REC_BARS / 2) * 12, -24);
+        lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+        s_rec_bars[i] = bar;
+    }
+    s_rec_bar = lv_obj_create(face);
+    lv_obj_remove_style_all(s_rec_bar);
+    lv_obj_set_size(s_rec_bar, 0, 5);
+    lv_obj_set_style_bg_opa(s_rec_bar, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_rec_bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(s_rec_bar, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_add_flag(s_rec_bar, LV_OBJ_FLAG_HIDDEN);
 #endif
 
     /* Without touch the aux button opens the menu rather than sleeping. A board
@@ -639,13 +711,25 @@ static lv_timer_t *s_touch_timer;
 static lv_point_t s_touch_start;
 static uint32_t s_touch_down_ms;
 static bool s_touch_waking;
+static bool s_touch_cancel;   /* the press began on the X: it cancels or does nothing */
+
+/* On the X, or near enough for a fingertip, while it's there to be seen. */
+static bool on_cancel_icon(const lv_point_t *p)
+{
+    if (!muse_state_recording_locked() || s_image_dsc.data || !lv_obj_is_visible(s_cancel_icon)) {
+        return false;
+    }
+    lv_area_t a;
+    lv_obj_get_coords(s_cancel_icon, &a);
+    return p->x >= a.x1 - 16 && p->x <= a.x2 + 16 && p->y >= a.y1 - 16 && p->y <= a.y2 + 16;
+}
 
 static void touch_talk_check(lv_timer_t *t)
 {
     (void)t;
     lv_timer_pause(s_touch_timer);
-    if (!s_indev || lv_indev_get_state(s_indev) != LV_INDEV_STATE_PRESSED) {
-        return;
+    if (!s_indev || lv_indev_get_state(s_indev) != LV_INDEV_STATE_PRESSED || s_touch_cancel) {
+        return;   /* held on the X, a talk press would send the note */
     }
     lv_point_t p;
     lv_indev_get_point(s_indev, &p);
@@ -670,6 +754,7 @@ static void on_touch_talk(lv_event_t *e)
         lv_indev_get_point(s_indev, &s_touch_start);
         s_touch_down_ms = lv_tick_get();
         s_touch_waking = muse_state_asleep();   /* seen before the cover wakes Muse */
+        s_touch_cancel = !s_touch_waking && on_cancel_icon(&s_touch_start);
         if (!s_touch_timer) {
             s_touch_timer = lv_timer_create(touch_talk_check, TOUCH_TALK_HOLD_MS, NULL);
         }
@@ -681,6 +766,16 @@ static void on_touch_talk(lv_event_t *e)
     case LV_EVENT_PRESS_LOST:
         if (s_touch_timer) {
             lv_timer_pause(s_touch_timer);
+        }
+        if (s_touch_cancel) {
+            s_touch_cancel = false;
+            lv_point_t p;
+            lv_indev_get_point(s_indev, &p);
+            if (lv_event_get_code(e) == LV_EVENT_RELEASED && on_cancel_icon(&p)) {
+                ESP_LOGI(TAG, "touch tap X: cancel locked recording");
+                muse_input_touch_cancel();
+            }
+            break;
         }
         if (s_touch_talking) {
             ESP_LOGI(TAG, "touch release: send");
@@ -1229,7 +1324,7 @@ static void build_overlays(void)
         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_align(d, LV_ALIGN_BOTTOM_MID, i ? 8 : -8, -14);
 #if MUSE_FACE
-        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, i ? -38 : -54, -14);   /* between the chin and the split-talk mic */
+        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, i ? -31 : -47, -8);   /* under the split-talk mic */
 #endif
         s_dots[i] = d;
     }
@@ -1547,18 +1642,69 @@ static void update_status(muse_mode_t mode, float now)
         }
         set_mic_color(mode == MUSE_MODE_LISTENING ? accent : COLOR_DIM);   /* lights up while recording */
         set_icon_color(s_talk_icon, mode == MUSE_MODE_LISTENING && !muse_state_recording_locked()
-                                        ? accent : COLOR_DIM);
+                                        ? accent : 0xf2f0ff);
         s_shown_state = (int)mode;
         s_shown_lit = -1;
     }
 
-    /* CGOTCHI-17: the lock burns red while a locked recording runs. */
-    static bool shown_locked;
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    /* CGOTCHI-17: the lock burns red, and the X shows, while a locked recording runs. */
     bool locked = muse_state_recording_locked();
-    if (locked != shown_locked) {
-        shown_locked = locked;
-        set_icon_color(s_lock_icon, locked ? 0xff4040 : COLOR_DIM);
+    if (locked == lv_obj_has_flag(s_cancel_icon, LV_OBJ_FLAG_HIDDEN)) {
+        set_icon_color(s_lock_icon, locked ? 0xff4040 : 0xf2f0ff);
+        lv_obj_set_flag(s_cancel_icon, LV_OBJ_FLAG_HIDDEN, !locked);
     }
+
+    /* Recording animation for both modes, every other frame: pulsing ring on the
+     * active icon (red locked, accent talk), level waveform bars that move
+     * with the voice and breathe in silence, and a time bar - shrinking
+     * countdown while locked, growing progress while talking. */
+    {
+        static float next_anim;
+        static bool rec_locked;   /* until the mode moves on: the lock ends a moment sooner */
+        bool rec = mode == MUSE_MODE_LISTENING;
+        rec_locked = rec && (locked || rec_locked);
+        if (rec && now >= next_anim) {
+            next_anim = now + 0.05f;
+            uint32_t color = rec_locked ? 0xff4040 : accent;
+            lv_obj_t *ring = rec_locked ? s_rec_ring_lock : s_rec_ring_talk;
+            lv_obj_t *other = rec_locked ? s_rec_ring_talk : s_rec_ring_lock;
+            lv_obj_t *icon = rec_locked ? s_lock_icon : s_talk_icon;
+            float pulse = 0.5f + 0.5f * sinf(now * 6.2832f * 1.4f);
+            int d = SPLIT_ICON_PX + 12 + (int)(pulse * 14.0f) + (int)(s_level * 8.0f);
+            lv_obj_set_flag(other, LV_OBJ_FLAG_HIDDEN, true);
+            lv_obj_set_flag(ring, LV_OBJ_FLAG_HIDDEN, false);
+            lv_obj_set_size(ring, d, d);
+            lv_obj_align_to(ring, icon, LV_ALIGN_CENTER, 0, 0);
+            lv_obj_set_style_border_color(ring, lv_color_hex(color), 0);
+            lv_obj_set_style_border_opa(ring, (lv_opa_t)(90 + pulse * 165.0f), 0);
+            for (int i = 0; i < REC_BARS; i++) {
+                float wave = 0.5f + 0.5f * sinf(now * 9.0f + i * 1.1f);
+                int h = 6 + (int)((0.25f * wave + s_level) * 30.0f);
+                if (h > 40) h = 40;
+                lv_obj_set_flag(s_rec_bars[i], LV_OBJ_FLAG_HIDDEN, false);
+                lv_obj_set_height(s_rec_bars[i], h);
+                lv_obj_set_style_bg_color(s_rec_bars[i], lv_color_hex(color), 0);
+            }
+            float frac = muse_state_progress();
+            if (frac < 0) frac = 0;
+            if (frac > 1) frac = 1;
+            int w = (int)((rec_locked ? 1.0f - frac : frac) * s_w);
+            lv_obj_add_flag(s_bar, LV_OBJ_FLAG_HIDDEN);   /* it grows out from under the countdown */
+            lv_obj_set_flag(s_rec_bar, LV_OBJ_FLAG_HIDDEN, false);
+            lv_obj_set_width(s_rec_bar, w);
+            lv_obj_set_style_bg_color(s_rec_bar, lv_color_hex(color), 0);
+        } else if (!rec && !lv_obj_has_flag(s_rec_bar, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_remove_flag(s_bar, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_rec_ring_lock, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_rec_ring_talk, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_rec_bar, LV_OBJ_FLAG_HIDDEN);
+            for (int i = 0; i < REC_BARS; i++) {
+                lv_obj_add_flag(s_rec_bars[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    }
+#endif
 
     /* Ring: phase progress while listening/speaking, a spinner while thinking. */
     int ring = 0;

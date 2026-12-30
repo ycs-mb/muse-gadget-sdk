@@ -66,7 +66,7 @@ class SplitTalkContract(unittest.TestCase):
 
     def test_countdown_caption(self):
         voice = read("muse_voice.c")
-        self.assertIn("LOCKED REC %.0fs LEFT - TAP TO SEND", voice)
+        self.assertIn("REC %.0fs LEFT - TAP SEND / X CANCEL", voice)
         self.assertIn("muse_state_set_recording_locked(locked)", voice)
         self.assertIn("muse_state_set_recording_locked(false)", voice)
 
@@ -105,7 +105,7 @@ class SplitTalkContract(unittest.TestCase):
         ui = read("muse_ui.c")
         self.assertIn("LV_ALIGN_BOTTOM_LEFT", ui)
         self.assertIn("LV_ALIGN_BOTTOM_RIGHT", ui)
-        self.assertIn("make_lock(face, 22)", ui)
+        self.assertIn("make_lock(face, SPLIT_GLYPH_PX)", ui)
         self.assertIn("muse_state_recording_locked()", ui)
 
     def test_gotchi_only(self):
@@ -116,5 +116,49 @@ class SplitTalkContract(unittest.TestCase):
         self.assertLess(guard, lock)
 
 
+class IconsCancel(unittest.TestCase):
+    def test_icons_visible_safe_area(self):
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        self.assertIn("#define SPLIT_ICON_PX 34", ui)
+        self.assertIn("#define SPLIT_ICON_INSET 26", ui)
+        self.assertIn("icon_disc(s_lock_icon)", ui)
+        self.assertIn("icon_disc(s_talk_icon)", ui)
+
+    def test_cancel_discards(self):
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        voice = (ROOT / "components/muse/muse_voice.c").read_text()
+        self.assertIn("LV_SYMBOL_CLOSE", ui)
+        self.assertIn("muse_input_touch_cancel()", ui)
+        self.assertIn("MUSE_LOCK_CANCEL", voice)
+        self.assertIn('"CANCELLED, NOT SENT"', voice)
+
+    def test_x_never_talks_and_nothing_else_cancels(self):
+        ui = read("muse_ui.c")
+        # The X is in the hold-to-talk half, where a hold stops and sends a
+        # locked recording: a press that begins on it must not count as one.
+        hold = ui[ui.index("static void touch_talk_check("):ui.index("static void on_touch_talk(")]
+        self.assertLess(hold.index("|| s_touch_cancel)"), hold.index("muse_input_touch_talk(true)"))
+        # Only a press that begins on the X cancels, and not one that wakes Muse.
+        self.assertIn("s_touch_cancel = !s_touch_waking && on_cancel_icon(&s_touch_start);", ui)
+        self.assertIn("== LV_EVENT_RELEASED && on_cancel_icon(&p)", ui)
+
+
+class RecordingAnimation(unittest.TestCase):
+    def test_animation_both_modes(self):
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        # Pulsing ring on the active icon, red locked / accent talk.
+        self.assertIn("make_rec_ring(face, s_lock_icon)", ui)
+        self.assertIn("make_rec_ring(face, s_talk_icon)", ui)
+        self.assertIn("locked ? s_rec_ring_lock : s_rec_ring_talk", ui)
+        self.assertIn("locked ? 0xff4040 : accent", ui)
+        # Level waveform bars + time bar: countdown locked, progress talk.
+        self.assertIn("#define REC_BARS 7", ui)
+        self.assertIn("s_level", ui)
+        self.assertIn("locked ? 1.0f - frac : frac", ui)
+        # Only while listening; hidden again afterwards.
+        self.assertIn("bool rec = mode == MUSE_MODE_LISTENING;", ui)
+
+
 if __name__ == "__main__":
     unittest.main()
+

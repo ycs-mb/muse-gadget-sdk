@@ -257,18 +257,19 @@ static void take(rec_stats_t *st, const int16_t *pcm)
  * kept note to fall back on (why says what failed). There is no start chirp:
  * anything played now would land on top of the first words.
  */
-static bool record(bool barge_in, bool locked, size_t *held, char *why, size_t cap)
+static bool record(bool barge_in, bool locked, size_t *held, bool *cancelled, char *why, size_t cap)
 {
     const size_t max_frames = locked ? LOCK_MAX_FRAMES : MAX_FRAMES;
+    muse_state_set_recording_locked(locked);   /* before the mode: the UI picks its colours on the change */
     muse_state_set_mode(MUSE_MODE_LISTENING);
-    muse_state_set_recording_locked(locked);
     muse_state_set_progress(0);
     s_rec_n = s_sent = 0;
     s_live = s_tried = false;
     if (!s_rec || (muse_hatch_ready() && !s_held_count)) {
         go_live();
     }
-    muse_state_set_caption(locked ? "LOCKED: TAP LEFT TO SEND" : s_live ? "LISTENING..." : "RECORDING...");
+    *cancelled = false;
+    muse_state_set_caption(locked ? "LOCKED: TAP SEND, X CANCEL" : s_live ? "LISTENING..." : "RECORDING...");
     bool heard = false, ok = true;
     bool gave_up = false;   /* Hatch failed this note: it's kept, and goes later */
     char text[96];
@@ -329,7 +330,7 @@ static bool record(bool barge_in, bool locked, size_t *held, char *why, size_t c
         if (locked && tick) {
             /* The stop instruction outranks the transcript: unmissable. */
             double left = (double)(max_frames - n) / MUSE_AUDIO_RATE;
-            muse_state_set_caption("LOCKED REC %.0fs LEFT - TAP TO SEND", left);
+            muse_state_set_caption("REC %.0fs LEFT - TAP SEND / X CANCEL", left);
         } else if (!heard && ok && tick) {
             muse_state_set_caption("%s %.1fs", s_live ? "LISTENING" : "RECORDING", (double)n / MUSE_AUDIO_RATE);
         }
@@ -337,14 +338,18 @@ static bool record(bool barge_in, bool locked, size_t *held, char *why, size_t c
          * Capture runs 60-80 ms behind real time and people let go on their
          * last syllable, so keep going briefly after release.
          */
-        if (!released) {
+        if (!released || locked) {   /* locked: the X still counts in the tail */
             unsigned evs = poll_events();
             /* Locked: another left tap stops, and so does the talk button or
              * a right-half hold, so no single gesture is a trap. Push-to-talk
              * stops on release as before; a left tap mid-hold is ignored. */
+            if (locked && (evs & (1u << MUSE_LOCK_CANCEL))) {
+                *cancelled = true;   /* discard: stop now, no tail, never sent */
+                break;
+            }
             bool stop = locked ? (evs & ((1u << MUSE_LOCK_TOGGLE) | (1u << MUSE_PTT_DOWN))) != 0
                                : (evs & (1u << MUSE_PTT_UP)) != 0;
-            if (stop) {
+            if (stop && !released) {
                 released = true;
                 stop_at = n + TAIL_FRAMES < max_frames ? n + TAIL_FRAMES : max_frames;
             }
@@ -897,8 +902,16 @@ static void voice_task(void *arg)
         }
         size_t held;
         char why[96];
-        bool ok = record(pending_down, locked, &held, why, sizeof(why));
+        bool cancelled = false;
+        bool ok = record(pending_down, locked, &held, &cancelled, why, sizeof(why));
         pending_down = false;
+        if (cancelled) {
+            muse_hatch_turn_cancel();
+            drop_rec();
+            pre_reset();
+            go_idle("CANCELLED, NOT SENT");
+            continue;
+        }
         if (held < MIN_HELD_FRAMES && !wake) {
             muse_hatch_turn_cancel();
             drop_rec();

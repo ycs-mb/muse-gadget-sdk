@@ -80,7 +80,8 @@ static volatile bool s_nap_now;   /* ">nap": asleep, as if on battery, nap witho
 static void post(muse_ptt_t type, bool wake)
 {
     muse_input_event_t ev = { .type = type, .wake = wake };
-    ESP_LOGI(TAG, "PTT %s%s", type == MUSE_PTT_DOWN ? "down" : type == MUSE_PTT_UP ? "up" : "lock",
+    ESP_LOGI(TAG, "PTT %s%s", type == MUSE_PTT_DOWN ? "down" : type == MUSE_PTT_UP ? "up"
+                             : type == MUSE_LOCK_CANCEL ? "cancel" : "lock",
              wake ? " (waking)" : "");
     xQueueSend(s_queue, &ev, 0);
 }
@@ -378,6 +379,13 @@ static atomic_uint s_touch_ev;
 void muse_input_touch_talk(bool down)
 {
     atomic_fetch_or(&s_touch_ev, down ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE);
+}
+
+void muse_input_touch_cancel(void)
+{
+    if (s_queue) {
+        post(MUSE_LOCK_CANCEL, false);
+    }
 }
 
 void muse_input_touch_lock(void)
