@@ -39,6 +39,7 @@ static volatile float s_progress;
 static volatile int64_t s_last_poke_us;
 static volatile int64_t s_happy_until_us;
 static volatile bool s_asleep;
+static volatile bool s_recording_locked;
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static char s_caption[MUSE_CAPTION_MAX];
@@ -95,6 +96,16 @@ void muse_state_set_level(float level)
 float muse_state_level(void)
 {
     return s_level;
+}
+
+void muse_state_set_recording_locked(bool locked)
+{
+    s_recording_locked = locked;
+}
+
+bool muse_state_recording_locked(void)
+{
+    return s_recording_locked;
 }
 
 void muse_state_set_progress(float progress)
