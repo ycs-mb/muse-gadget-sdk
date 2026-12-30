@@ -53,6 +53,10 @@ muse_mode_t muse_state_mode(float *secs_in_mode);
 void muse_state_set_level(float level);
 float muse_state_level(void);
 
+/* CGOTCHI-17: a locked recording is running (tap left half to stop/send). */
+void muse_state_set_recording_locked(bool locked);
+bool muse_state_recording_locked(void);
+
 /* Progress of the current phase (recording length or playback), 0..1. */
 void muse_state_set_progress(float progress);
 float muse_state_progress(void);

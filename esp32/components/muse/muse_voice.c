@@ -41,8 +41,10 @@
 static const char *TAG = "muse_voice";
 
 #define MAX_SECS 15
+#define LOCK_MAX_SECS 30   /* CGOTCHI-17: locked recording, tap left half to stop early */
 #define TAIL_FRAMES (MUSE_AUDIO_RATE * 12 / 100)   /* capture lag + poll interval, stops before the release click */
 #define MAX_FRAMES (MUSE_AUDIO_RATE * MAX_SECS)
+#define LOCK_MAX_FRAMES (MUSE_AUDIO_RATE * LOCK_MAX_SECS)
 #define MIN_HELD_FRAMES (MUSE_AUDIO_RATE * 3 / 10)   /* shorter presses are taps, not speech */
 #define PRE_CHUNKS 16                                  /* 320 ms of audio kept from before the press */
 #define SETTLE_CHUNKS 10   /* after Muse makes a sound, 200 ms of capture is its own tail */
@@ -69,6 +71,7 @@ static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
 static volatile bool s_loopback;
 static volatile bool s_mp3test;
+static bool s_pending_lock;   /* a lock tap interrupted the reply: record locked next */
 
 /*
  * Pre-roll: while idle the mic keeps running into this ring, so a recording
@@ -96,7 +99,7 @@ static int s_settle;
  * The note being recorded (HOLD_NOTES), kept whole in case it can't go now.
  * Streaming, Hatch has had s_sent frames of it.
  */
-static int16_t *s_rec;   /* MAX_FRAMES */
+static int16_t *s_rec;   /* MAX_FRAMES, or LOCK_MAX_FRAMES locked */
 static size_t s_rec_n, s_sent;
 static bool s_live = true;
 static bool s_tried;     /* it went to Hatch */
@@ -173,6 +176,18 @@ static bool got_event(muse_ptt_t type)
     return hit;
 }
 
+/* Which of the stop events arrived since the last look, as bits (1 << type). */
+static unsigned poll_events(void)
+{
+    muse_input_event_t ev;
+    unsigned hit = 0;
+    while (xQueueReceive(s_queue, &ev, 0) == pdTRUE) {
+        muse_state_poke();
+        hit |= 1u << ev.type;
+    }
+    return hit;
+}
+
 /* Level stats of a recording, gathered chunk by chunk for the log. */
 typedef struct {
     double acc;
@@ -242,16 +257,18 @@ static void take(rec_stats_t *st, const int16_t *pcm)
  * kept note to fall back on (why says what failed). There is no start chirp:
  * anything played now would land on top of the first words.
  */
-static bool record(bool barge_in, size_t *held, char *why, size_t cap)
+static bool record(bool barge_in, bool locked, size_t *held, char *why, size_t cap)
 {
+    const size_t max_frames = locked ? LOCK_MAX_FRAMES : MAX_FRAMES;
     muse_state_set_mode(MUSE_MODE_LISTENING);
+    muse_state_set_recording_locked(locked);
     muse_state_set_progress(0);
     s_rec_n = s_sent = 0;
     s_live = s_tried = false;
     if (!s_rec || (muse_hatch_ready() && !s_held_count)) {
         go_live();
     }
-    muse_state_set_caption(s_live ? "LISTENING..." : "RECORDING...");
+    muse_state_set_caption(locked ? "LOCKED: TAP LEFT TO SEND" : s_live ? "LISTENING..." : "RECORDING...");
     bool heard = false, ok = true;
     bool gave_up = false;   /* Hatch failed this note: it's kept, and goes later */
     char text[96];
@@ -272,7 +289,7 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
     }
     size_t pre = n;
     bool released = false;
-    size_t stop_at = MAX_FRAMES;
+    size_t stop_at = max_frames;
     while (n + MUSE_AUDIO_CHUNK <= stop_at) {
         if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
             break;
@@ -285,7 +302,9 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
         while (s_live && (ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
             if (ev == MUSE_HATCH_EV_HEARD && text[0]) {
                 heard = true;
-                muse_state_set_caption("%s", text);
+                if (!locked) {
+                    muse_state_set_caption("%s", text);
+                }
             } else if (ev == MUSE_HATCH_EV_ERROR) {
                 ESP_LOGW(TAG, "muse: %s", text);
                 muse_hatch_turn_cancel();
@@ -294,7 +313,9 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
                 if (!s_rec) {
                     ok = false;
                     strlcpy(why, text, cap);
-                    muse_state_set_caption("%s", text);
+                    if (!locked) {
+                        muse_state_set_caption("%s", text);
+                    }
                 }
             }
         }
@@ -304,20 +325,33 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
             go_live();
         }
-        muse_state_set_progress((float)n / MAX_FRAMES);
-        if (!heard && ok && tick) {
+        muse_state_set_progress((float)n / max_frames);
+        if (locked && tick) {
+            /* The stop instruction outranks the transcript: unmissable. */
+            double left = (double)(max_frames - n) / MUSE_AUDIO_RATE;
+            muse_state_set_caption("LOCKED REC %.0fs LEFT - TAP TO SEND", left);
+        } else if (!heard && ok && tick) {
             muse_state_set_caption("%s %.1fs", s_live ? "LISTENING" : "RECORDING", (double)n / MUSE_AUDIO_RATE);
         }
         /*
          * Capture runs 60-80 ms behind real time and people let go on their
          * last syllable, so keep going briefly after release.
          */
-        if (!released && got_event(MUSE_PTT_UP)) {
-            released = true;
-            stop_at = n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES;
+        if (!released) {
+            unsigned evs = poll_events();
+            /* Locked: another left tap stops, and so does the talk button or
+             * a right-half hold, so no single gesture is a trap. Push-to-talk
+             * stops on release as before; a left tap mid-hold is ignored. */
+            bool stop = locked ? (evs & ((1u << MUSE_LOCK_TOGGLE) | (1u << MUSE_PTT_DOWN))) != 0
+                               : (evs & (1u << MUSE_PTT_UP)) != 0;
+            if (stop) {
+                released = true;
+                stop_at = n + TAIL_FRAMES < max_frames ? n + TAIL_FRAMES : max_frames;
+            }
         }
     }
     muse_state_set_level(0);
+    muse_state_set_recording_locked(false);
     *held = n - pre;
 
     char tail[160];
@@ -384,7 +418,9 @@ static bool hatch_reply(bool *delivered)
                 break;
             }
         }
-        if (got_event(MUSE_PTT_DOWN)) {
+        unsigned evs = poll_events();
+        if (evs & ((1u << MUSE_PTT_DOWN) | (1u << MUSE_LOCK_TOGGLE))) {
+            s_pending_lock = (evs & (1u << MUSE_LOCK_TOGGLE)) != 0;
             ESP_LOGI(TAG, "reply interrupted");
             muse_hatch_turn_cancel();
             muse_state_set_level(0);
@@ -742,7 +778,7 @@ static bool finish_note(void)
  * Whether a press can record: Hatch within reach, or (HOLD_NOTES) set up
  * with room to save the note. If not, the caption says why.
  */
-static bool can_record(void)
+static bool can_record(bool locked)
 {
     if (!muse_wifi_connected()) {
         muse_wifi_apply();   /* retry now, not after the backoff */
@@ -762,7 +798,8 @@ static bool can_record(void)
     if (ready && s_held_count) {
         s_next_send_us = 0;   /* the saved ones go first, right after */
     }
-    s_rec = heap_caps_malloc(MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_rec = heap_caps_malloc((locked ? LOCK_MAX_FRAMES : MAX_FRAMES) * sizeof(int16_t),
+                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_rec) {
         ESP_LOGE(TAG, "no memory to keep a note");
     }
@@ -777,11 +814,11 @@ static bool can_record(void)
 static void voice_task(void *arg)
 {
     bool pending_down = false;
+    muse_input_event_t ev = { .type = MUSE_PTT_DOWN };
     muse_audio_selftest();
     for (;;) {
         bool wake = false;
         if (!pending_down) {
-            muse_input_event_t ev;
             bool asleep = muse_state_asleep();
             bool battery = muse_state_on_battery();
             bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback;
@@ -837,28 +874,36 @@ static void voice_task(void *arg)
                 continue;
             }
             muse_state_poke();
-            if (ev.type != MUSE_PTT_DOWN) {
+            if (ev.type != MUSE_PTT_DOWN && ev.type != MUSE_LOCK_TOGGLE) {
                 continue;
             }
+            if (ev.type == MUSE_LOCK_TOGGLE && muse_state_asleep()) {
+                continue;   /* a lock tap never starts from sleep */
+            }
             wake = ev.wake;
+        }
+        bool locked = s_pending_lock;
+        s_pending_lock = false;
+        if (!pending_down && ev.type == MUSE_LOCK_TOGGLE) {
+            locked = true;
         }
         if (wake && !held_on_waking()) {
             continue;   /* a tap: it only woke Muse */
         }
         muse_wifi_power(MUSE_WIFI_FULL);
-        if (!can_record()) {
+        if (!can_record(locked)) {
             pending_down = false;
             continue;
         }
         size_t held;
         char why[96];
-        bool ok = record(pending_down, &held, why, sizeof(why));
+        bool ok = record(pending_down, locked, &held, why, sizeof(why));
         pending_down = false;
         if (held < MIN_HELD_FRAMES && !wake) {
             muse_hatch_turn_cancel();
             drop_rec();
             pre_reset();
-            go_idle("HOLD LONGER TO TALK");
+            go_idle(locked ? "TOO SHORT, NOT SENT" : "HOLD LONGER TO TALK");
             continue;
         }
         if (!ok) {
