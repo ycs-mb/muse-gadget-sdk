@@ -21,6 +21,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -116,6 +117,20 @@ class MuseFaceTest(unittest.TestCase):
         self.assertEqual(face.render(IDLE, 90, idle=90), "SLEEPING")
         self.assertEqual(face.render(IDLE, 2, idle=90), "NEUTRAL")   # just back from a long reply
         self.assertEqual(face.render(OFF, 1.5), "SLEEPING")
+
+    def test_skin_is_standard_rgb565(self) -> None:
+        """Red in the high bits, as the panel is set up for: skin, not blue."""
+        base = (ctypes.c_uint16 * (154 * 214)).in_dll(ctypes.CDLL(str(self.lib)), "sheldon_base")
+        self.assertEqual(base[70 * 154 + 77], 0xF71A)   # forehead, about (240, 224, 208)
+
+    def test_generator_packs_skin(self) -> None:
+        try:
+            import numpy as np
+            sys.path.insert(0, str(ROOT / "tools"))
+            from gen_sheldon_face import rgb565
+        except ImportError:
+            self.skipTest("needs Pillow and numpy")
+        self.assertEqual(int(rgb565(np.array([[(230, 180, 150)]], np.uint8))[0]), 0xE5B2)
 
     def test_every_expression_is_reachable(self) -> None:
         face = Face(self.lib)

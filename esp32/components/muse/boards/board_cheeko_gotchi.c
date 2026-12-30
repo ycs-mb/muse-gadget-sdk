@@ -348,7 +348,11 @@ static esp_err_t jd9853_new(esp_lcd_panel_io_handle_t io, esp_lcd_panel_handle_t
     jd9853_t *j = calloc(1, sizeof(*j));
     ESP_RETURN_ON_FALSE(j, ESP_ERR_NO_MEM, TAG, "jd9853");
     j->io = io;
+#if CONFIG_MUSE_CHEEKO_GOTCHI_V2
+    j->madctl = 0;        /* RGB: with BGR, V2 showed the face's skin blue */
+#else
     j->madctl = JD_BGR;   /* the factory test's colour bars are right in BGR on this panel */
+#endif
     j->base.del = jd_del;
     j->base.reset = jd_reset;
     j->base.init = jd_init;
