@@ -1510,6 +1510,28 @@ static void update_status(muse_mode_t mode, float now)
     update_power(now);
 }
 
+/* The picture turns over with the device, but not under a finger or while
+ * recording. The key icons go then: they'd point at the wrong edge. */
+static void update_flip(muse_mode_t mode)
+{
+    static bool shown;
+    if (!muse_board->auto_flip || mode == MUSE_MODE_LISTENING ||
+        (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED)) {
+        return;
+    }
+    bool flipped = muse_board->auto_flip();
+    if (flipped == shown) {
+        return;
+    }
+    shown = flipped;
+    lv_obj_t *const icons[] = { s_mic_icon, s_aux_icon };
+    for (size_t i = 0; i < 2; i++) {
+        if (icons[i]) {   /* the hidden flag is taken, by pairing and the answer layouts */
+            lv_obj_set_style_opa(icons[i], flipped ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+        }
+    }
+}
+
 static volatile bool s_snapshot;
 
 /* Streams the screen over the USB cable as base64 RGB565 (bench testing; needs
@@ -1598,6 +1620,7 @@ static void frame_tick(lv_timer_t *timer)
     if (update_sleep()) {
         return;
     }
+    update_flip(mode);
     update_chrome(now);
     if (muse_menu_tick(now)) {
         image_hide_locked();

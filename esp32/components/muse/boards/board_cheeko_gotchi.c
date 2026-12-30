@@ -45,10 +45,12 @@
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
 #include "esp_sleep.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #include "boards/cheeko_gotchi_battery.h"
+#include "boards/cheeko_gotchi_motion.h"
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
@@ -70,6 +72,9 @@ static const char *TAG = "board";
 #define I2C_SCL GPIO_NUM_11
 #define TP_ADDR 0x15
 #define TP_I2C_HZ 100000           /* the CST810 NAKs now and then at 400 kHz with a finger down */
+#define ACCEL_ADDR 0x19            /* SC7A20 or LIS2DH12: same registers and scale */
+#define ACCEL_I2C_HZ 100000
+#define ACCEL_POLL_MS 200
 
 #define I2S_MCLK GPIO_NUM_5
 #define I2S_BCLK GPIO_NUM_15
@@ -101,7 +106,9 @@ static const char *TAG = "board";
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_tp;
+static i2c_master_dev_handle_t s_accel;   /* NULL: the picture stays put */
 static esp_lcd_panel_handle_t s_panel;
+static lv_display_t *s_disp;
 static muse_gpio_button_t s_vol_up, s_vol_down, s_aux;
 #if CONFIG_MUSE_CHEEKO_GOTCHI_V2
 static adc_oneshot_unit_handle_t s_adc;
@@ -385,7 +392,79 @@ static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
         data->state = n == 1 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     }
     data->point.x = last_x;
-    data->point.y = last_y;
+    data->point.y = last_y;   /* LVGL turns it with the display */
+}
+
+/* The accelerometer shares the codecs' bus. Its interrupt pin isn't known, so
+ * it's polled; at 10 Hz it draws microamps, so it stays on. */
+static esp_err_t accel_init(void)
+{
+    const i2c_device_config_t cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = ACCEL_ADDR,
+        .scl_speed_hz = ACCEL_I2C_HZ,
+    };
+    i2c_master_dev_handle_t dev;
+    ESP_RETURN_ON_ERROR(i2c_master_probe(s_i2c, ACCEL_ADDR, 50), TAG, "accelerometer not found");
+    ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_i2c, &cfg, &dev), TAG, "accelerometer");
+    static const uint8_t setup[][2] = {
+        { 0x23, 0x88 },   /* CTRL4: whole samples only, +-2 g, 12 bits */
+        { 0x20, 0x27 },   /* CTRL1: 10 Hz, all axes */
+    };
+    uint8_t reg = 0x0F, id = 0;   /* WHO_AM_I */
+    esp_err_t err = i2c_master_transmit_receive(dev, &reg, 1, &id, 1, 50);
+    if (err == ESP_OK && id != 0x11 && id != 0x33) {
+        ESP_LOGW(TAG, "accelerometer: unknown chip 0x%02x", id);
+        err = ESP_ERR_NOT_SUPPORTED;
+    }
+    for (size_t i = 0; err == ESP_OK && i < sizeof(setup) / sizeof(setup[0]); i++) {
+        err = i2c_master_transmit(dev, setup[i], sizeof(setup[i]), 50);
+    }
+    if (err != ESP_OK) {
+        i2c_master_bus_rm_device(dev);
+        return err;
+    }
+    ESP_LOGI(TAG, "accelerometer: %s (0x%02x)", id == 0x11 ? "SC7A20" : "LIS2DH12", id);
+    s_accel = dev;
+    return ESP_OK;
+}
+
+/*
+ * Landscape: rows and columns exchanged, and one of them reversed. With the
+ * keys on top that's the row order, which puts the visible window 24 lines into
+ * the 320-line GRAM; upside down it's the column order, and the window starts
+ * at 0. The panel finishes a queued draw before it takes the new order.
+ */
+static void panel_orient(bool flipped)
+{
+    esp_lcd_panel_mirror(s_panel, flipped, !flipped);
+    esp_lcd_panel_set_gap(s_panel, flipped ? 0 : LCD_GAP_X, 0);
+}
+
+/* On LVGL's task, so nothing draws meanwhile. */
+static bool auto_flip(void)
+{
+    static gotchi_flip_t flip;
+    static int64_t next_ms;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (!s_accel || now_ms < next_ms) {
+        return flip.flipped;
+    }
+    next_ms = now_ms + ACCEL_POLL_MS;
+    uint8_t reg = 0x28 | 0x80, d[6];   /* OUT_X_L, counting up */
+    if (i2c_master_transmit_receive(s_accel, &reg, 1, d, sizeof(d), 20) != ESP_OK) {
+        return flip.flipped;
+    }
+    int mg[3];
+    gotchi_motion_decode(d, mg);
+    bool was = flip.flipped;
+    if (gotchi_flip_update(&flip, mg, now_ms) != was) {
+        ESP_LOGI(TAG, "held %s: x %d y %d z %d mg", was ? "keys up" : "keys down", mg[0], mg[1], mg[2]);
+        panel_orient(flip.flipped);
+        /* Turns the touch points too, and redraws everything. */
+        lv_display_set_rotation(s_disp, flip.flipped ? LV_DISPLAY_ROTATION_180 : LV_DISPLAY_ROTATION_0);
+    }
+    return flip.flipped;
 }
 
 static lv_display_t *display_start(lv_indev_t **touch)
@@ -432,14 +511,11 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (esp_lcd_new_panel_io_spi(LCD_HOST, &io_cfg, &io) != ESP_OK || jd9853_new(io, &s_panel) != ESP_OK) {
         return NULL;
     }
-    /* Landscape: rows and columns exchanged and the row order reversed, which
-     * puts the visible window 24 lines into the 320-line GRAM. */
     if (esp_lcd_panel_reset(s_panel) != ESP_OK || esp_lcd_panel_init(s_panel) != ESP_OK) {
         return NULL;
     }
     esp_lcd_panel_swap_xy(s_panel, true);
-    esp_lcd_panel_mirror(s_panel, false, true);
-    esp_lcd_panel_set_gap(s_panel, LCD_GAP_X, 0);
+    panel_orient(false);
     esp_lcd_panel_disp_on_off(s_panel, true);
 
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
@@ -466,6 +542,7 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (!disp) {
         return NULL;
     }
+    s_disp = disp;
 
     /* The touch controller shares the codecs' bus; reading it is one short
      * transfer, so LVGL polls it directly. */
@@ -481,6 +558,9 @@ static lv_display_t *display_start(lv_indev_t **touch)
         lv_indev_set_display(*touch, disp);
     } else {
         ESP_LOGW(TAG, "CST810 touch not found");
+    }
+    if (accel_init() != ESP_OK) {
+        ESP_LOGW(TAG, "no accelerometer: the picture won't turn over");
     }
     if (esp_lv_adapter_start() != ESP_OK) {
         return NULL;
@@ -636,6 +716,7 @@ static const muse_board_t s_board = {
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
     .panel_sleep = panel_sleep,
+    .auto_flip = auto_flip,
     .audio_init = audio_init,
     .mic_slot = -1,             /* mix the two mics */
     .set_mic_gain = set_mic_gain,
