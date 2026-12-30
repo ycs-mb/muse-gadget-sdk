@@ -176,11 +176,13 @@ int main(void) {
                 source.write_text('''
 #include <assert.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <string.h>
 #include "ota.h"
 #include "muse_link.h"
 #define CONFIG_HOMEHUB_OTA_RELEASE_URL "''' + url + '''"
 static _Atomic muse_update_state_t s_update = MUSE_UPDATE_IDLE;
+static _Atomic bool s_auto_busy;
 static int starts;
 static ota_status_cb finish;
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
@@ -210,6 +212,15 @@ int main(void) {
     finish(&ev, NULL);
     op_update_start();   // restarting
     assert(starts == 3 && op_update_state() == MUSE_UPDATE_INSTALLED);
+
+    // An automatic one is under way: a tap doesn't start another, and its end
+    // leaves the result of the last one the user started.
+    s_update = MUSE_UPDATE_NONE_NEWER;
+    s_auto_busy = true;
+    op_update_start();
+    assert(starts == 3 && op_update_state() == MUSE_UPDATE_RUNNING);
+    s_auto_busy = false;
+    assert(op_update_state() == MUSE_UPDATE_NONE_NEWER);
     return 0;
 }
 ''')

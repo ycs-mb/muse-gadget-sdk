@@ -192,27 +192,23 @@ static void attempt(const char *version, bool force, ota_result_t expected) {
     assert(reboots == (expected == OTA_RESULT_APPLIED));
 }
 
-static int waits, asked;
+static int asked;
 static bool accept_it(const char *version, void *user) {
     assert(user == &callbacks);
     asked++;
     return strcmp(version, "1000.0.0") == 0;
 }
-static bool third_time(void *user) {
-    assert(user == &callbacks && reboots == 0);
-    return ++waits == 3;
-}
 
 static void policy_attempt(const char *version, const ota_policy_t *policy, ota_result_t expected) {
     snprintf(incoming.version, sizeof(incoming.version), "%s", version);
-    downloads = aborts = reboots = callbacks = asked = waits = 0;
+    downloads = aborts = reboots = callbacks = asked = 0;
     ota_start_policy("https://example.com/update.bin", policy, on_result, &callbacks);
     TaskFunction_t task = pending_task;
     pending_task = NULL;
     task(pending_arg);
     assert(callbacks == 1 && last_result == expected);
     assert(downloads == (expected == OTA_RESULT_APPLIED));
-    assert(reboots == (expected == OTA_RESULT_APPLIED));
+    assert(reboots == 0);   // the caller picks the moment
 }
 
 static void policy_tests(void) {
@@ -228,12 +224,16 @@ static void policy_tests(void) {
     sha[31] = 8;   // same number, another build
     policy_attempt("999.1.0", &back, OTA_RESULT_FAILED);
 
-    ota_policy_t ahead = { .accept = accept_it, .may_restart = third_time };
+    ota_policy_t ahead = { .accept = accept_it };
     policy_attempt("1000.0.0", &ahead, OTA_RESULT_APPLIED);
-    assert(asked == 1 && waits == 3);
+    assert(asked == 1);
     policy_attempt("1001.0.0", &ahead, OTA_RESULT_SKIPPED);
-    policy_attempt("999.1.0", &ahead, OTA_RESULT_SKIPPED);   // older: never asked
-    assert(asked == 0);
+    // Older, or the same number in other words: never asked.
+    static const char *const not_newer[] = { "999.1.0", "999.2.0", "999.2.0-1-gabc", "v999.2.0", "999.2" };
+    for (size_t i = 0; i < sizeof(not_newer) / sizeof(not_newer[0]); i++) {
+        policy_attempt(not_newer[i], &ahead, OTA_RESULT_SKIPPED);
+        assert(asked == 0);
+    }
 }
 
 // Each failed connection must be followed by a fresh lookup, up to a limit.

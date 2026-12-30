@@ -27,8 +27,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class AutoUpdatePolicyTest(unittest.TestCase):
-    def test_policy(self) -> None:
+class AutoUpdateTest(unittest.TestCase):
+    def compile_and_run(self, *args: str) -> None:
         compiler = shlex.split(os.environ.get("CC", "cc"))
         if not compiler or shutil.which(compiler[0]) is None:
             self.skipTest("C compiler unavailable")
@@ -36,13 +36,33 @@ class AutoUpdatePolicyTest(unittest.TestCase):
             binary = Path(name) / "auto-update-test"
             compiled = subprocess.run(
                 [*compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "main"),
-                 str(ROOT / "main/auto_update_policy.c"), str(ROOT / "tests/auto_update_harness.c"),
-                 "-o", str(binary)],
+                 str(ROOT / "main/auto_update_policy.c"), *args, "-o", str(binary)],
                 capture_output=True, text=True,
             )
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+    def test_policy(self) -> None:
+        self.compile_and_run(str(ROOT / "tests/auto_update_harness.c"))
+
+    def test_device(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            (Path(name) / "sdkconfig.h").write_text(
+                "#define CONFIG_HOMEHUB_OTA_AUTO 1\n"
+                '#define CONFIG_HOMEHUB_OTA_RELEASE_URL "https://example.com/latest/gotchi2.bin"\n'
+                '#define CONFIG_HOMEHUB_OTA_ROLLBACK_URL_PREFIX "https://example.com/gotchi2-v"\n'
+            )
+            # Type-check log arguments without printing or making them unused.
+            (Path(name) / "esp_log.h").write_text(
+                "#include <stdio.h>\n"
+                "#define ESP_LOGI(tag, ...) ((void)(tag), (void)sizeof(printf(__VA_ARGS__)))\n"
+                "#define ESP_LOGW ESP_LOGI\n#define ESP_LOGE ESP_LOGI\n"
+            )
+            self.compile_and_run(
+                "-D_GNU_SOURCE", "-DLINK_FAKE_CUSTOM_TASKS=1", "-I", name,
+                "-I", str(ROOT / "tests/link_fakes"), str(ROOT / "tests/auto_update_device_harness.c"),
+            )
 
 
 if __name__ == "__main__":

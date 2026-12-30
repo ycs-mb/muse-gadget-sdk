@@ -71,11 +71,11 @@ typedef struct {
     bool force;
     ota_status_cb cb;
     void *user;
+    bool automatic;     // from ota_start_policy()
     bool exact;
     char exact_version[sizeof(((esp_app_desc_t *)0)->version) + 1];
     uint8_t exact_sha256[32];
     bool (*accept)(const char *version, void *user);
-    bool (*may_restart)(void *user);
 } ota_ctx_t;
 
 // Parse a leading "[v]MAJOR.MINOR.PATCH" into three components. Non-numeric
@@ -334,7 +334,10 @@ static void ota_task(void *arg) {
              new_version, running);
         goto done;
     }
-    if (!ctx->exact && !ctx->force && !version_is_newer(new_version, running)) {
+    // Nobody is there to judge a suffix, which says nothing about which is newer.
+    bool newer = ctx->automatic ? version_compare(new_version, running) > 0
+                                : version_is_newer(new_version, running);
+    if (!ctx->exact && !ctx->force && !newer) {
         ESP_LOGW(TAG, "skipping: %s not newer than %s", new_version, running);
         esp_https_ota_abort(handle);
         emit(ctx, OTA_RESULT_SKIPPED, "image not newer than running version",
@@ -357,13 +360,11 @@ static void ota_task(void *arg) {
         goto done;
     }
 
-    ESP_LOGI(TAG, "applied %s -> %s, rebooting", running, new_version);
+    ESP_LOGI(TAG, "applied %s -> %s%s", running, new_version, ctx->automatic ? "" : ", rebooting");
     emit(ctx, OTA_RESULT_APPLIED, "applied", new_version, running);
+    if (ctx->automatic) goto done;
     // Let any status notification flush before the reboot tears down the link.
     vTaskDelay(pdMS_TO_TICKS(750));
-    while (ctx->may_restart && !ctx->may_restart(ctx->user)) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
     stack_monitor_record(NULL);
     esp_restart();
 
@@ -388,8 +389,8 @@ static void start(const char *url, bool force, const ota_policy_t *policy,
         ctx->cb = cb;
         ctx->user = user;
         if (policy) {
+            ctx->automatic = true;
             ctx->accept = policy->accept;
-            ctx->may_restart = policy->may_restart;
             ctx->exact = policy->exact_version && policy->exact_sha256;
             if (ctx->exact) {
                 snprintf(ctx->exact_version, sizeof(ctx->exact_version), "%s", policy->exact_version);

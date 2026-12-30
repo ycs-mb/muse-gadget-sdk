@@ -60,10 +60,9 @@ typedef struct {
     const uint8_t *exact_sha256;
     // Asked before downloading a newer version; false skips it. May be NULL.
     bool (*accept)(const char *version, void *user);
-    // Once installed, the restart waits until this returns true. May be NULL.
-    bool (*may_restart)(void *user);
 } ota_policy_t;
 
 // ota_start() without `force`, under `policy`, which is copied. Callbacks get
-// `user`.
+// `user`. Differs in two ways: a newer version must have a higher number, not
+// just another suffix; and OTA_RESULT_APPLIED leaves the restart to the caller.
 void ota_start_policy(const char *url, const ota_policy_t *policy, ota_status_cb cb, void *user);

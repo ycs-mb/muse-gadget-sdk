@@ -23,19 +23,14 @@
  * device, keeping its record in flash and installing through ota.h.
  */
 
-typedef enum {
-    AUTO_UPDATE_DOWNLOADING,    // an image is being written: keep Wi-Fi on
-    AUTO_UPDATE_INSTALLED,      // restarting once nothing is being said
-    AUTO_UPDATE_FAILED,
-} auto_update_status_t;
-
 typedef struct {
     // Both are called from other tasks.
     void (*inputs)(au_inputs_t *out);
-    void (*status)(auto_update_status_t status);
+    void (*busy)(bool busy);    // checking or downloading: keep Wi-Fi on
 } auto_update_ops_t;
 
-// Early in boot, after NVS is up: counts a crash before anything else can.
+// Early in boot, after NVS is up: counts a crash before anything else can, and
+// from here on keeps the bootloader from going back to the other app slot.
 void auto_update_boot(void);
 // Once the device can report its state. `ops` must stay valid.
 void auto_update_start(const auto_update_ops_t *ops);

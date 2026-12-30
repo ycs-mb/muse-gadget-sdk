@@ -2418,6 +2418,8 @@ static void on_ws_control_status(const char *status) {
 // We gate validation on the control WS coming up: that's the channel a future
 // device.ota would arrive on, so if the new image can't reach it, reverting is
 // the only way to keep the device recoverable.
+// Not with automatic updates: auto_update_boot() has committed the image by now,
+// and going back is up to auto_update_policy.h.
 static void ota_verify_task(void *arg) {
     (void)arg;
     int64_t deadline = esp_timer_get_time() + OTA_VERIFY_TIMEOUT_US;

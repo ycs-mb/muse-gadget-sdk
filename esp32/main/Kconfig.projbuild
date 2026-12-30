@@ -94,8 +94,9 @@ menu "ESP32 Device SDK"
         help
             Check the release URL every hour and install a newer release while
             the device is idle and on USB or above 50% battery. A release that
-            has run well for a day is remembered; if a later one then boots
-            badly, that release is downloaded again.
+            has been connected to Muse for a day is remembered; if a later one
+            then turns out bad, that release is downloaded again. This replaces
+            the bootloader's rollback to the other app slot.
 
     config HOMEHUB_OTA_ROLLBACK_URL_PREFIX
         string "Release image of one version (HTTPS URL up to the version)"
