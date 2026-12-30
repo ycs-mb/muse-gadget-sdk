@@ -82,7 +82,24 @@ class SplitTalkContract(unittest.TestCase):
         self.assertIn("muse_input_touch_lock();", ui)
         # A swipe or the speaker button must not toggle the lock.
         self.assertIn("moved <= 30 && !on_speaker", ui)
-        self.assertIn("TOUCH_LOCK_TAP_MS", ui)
+        # On the device, taps lasted over 350 ms, near the old limit of 500.
+        self.assertIn("#define TOUCH_LOCK_TAP_MS 1500", ui)
+
+    def test_face_is_the_active_tile_when_built(self):
+        ui = read("muse_ui.c")
+        # LVGL's active tile is NULL until a scroll, and the zones only work
+        # on the face: every build, the one after a turn too, has to set it.
+        build = ui[ui.index("static void build_screen(void)\n{"):]
+        build = build[:build.index("\n}\n")]
+        self.assertLess(build.index("s_settings = lv_tileview_add_tile("),
+                        build.index("lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);"))
+
+    def test_waking_tap_does_not_lock(self):
+        ui = read("muse_ui.c")
+        # The cover only keeps the waking tap from the widgets, not from the
+        # input device that the zones watch.
+        self.assertIn("s_touch_waking = muse_state_asleep();", ui)
+        self.assertIn("LV_EVENT_RELEASED && !s_touch_waking && s_touch_start.x < s_w / 2", ui)
 
     def test_corner_icons(self):
         ui = read("muse_ui.c")

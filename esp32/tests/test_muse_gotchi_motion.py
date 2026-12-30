@@ -62,6 +62,7 @@ class GotchiMotionTest(unittest.TestCase):
                 "-Wall",
                 "-Wextra",
                 "-Werror",
+                "-DCONFIG_MUSE_CHEEKO_GOTCHI_V2=1",
                 "-I",
                 str(ROOT / "components" / "muse"),
                 str(ROOT / "tests" / "muse_gotchi_motion_harness.c"),
@@ -82,8 +83,8 @@ class GotchiMotionTest(unittest.TestCase):
     def run_harness(self, readings: list[tuple[int, tuple[int, int, int]]]) -> list[list[int]]:
         lines = []
         for now, (x, y, z) in readings:
-            # The chip sits turned on the board: its X is our -Y, its Y our -X, its Z our -Z.
-            raw = struct.pack("<3h", -y * 16, -x * 16, -z * 16)
+            # V2's chip is on the back of the board: its X is ours, its Y and Z are turned round.
+            raw = struct.pack("<3h", x * 16, -y * 16, -z * 16)
             lines.append(f"{now} {raw.hex()}")
         proc = subprocess.run([str(self.binary)], input="\n".join(lines), text=True, capture_output=True, check=True)
         return [list(map(int, line.split())) for line in proc.stdout.splitlines()]
@@ -97,53 +98,70 @@ class GotchiMotionTest(unittest.TestCase):
             with self.subTest(mg=mg):
                 self.assertEqual(self.run_harness([(0, mg)])[0][:3], list(mg))
 
+    def test_readings_from_a_v2(self) -> None:
+        # What the chip gave (X, Y, Z in mg) as the user held it each way, 999.1.6 on 2026-12-30.
+        for edge, chip in ((TOP, (5, -948, 18)), (RIGHT, (993, -12, -4)), (BOTTOM, (59, 1041, -37)),
+                           (TOP, (-3, -977, 19))):
+            with self.subTest(edge=edge, chip=chip):
+                raw = struct.pack("<3h", *(v * 16 for v in chip)).hex()
+                lines = "\n".join(f"{i * STEP_MS} {raw}" for i in range(6))
+                out = subprocess.run([str(self.binary)], input=lines, text=True, capture_output=True, check=True)
+                self.assertEqual(int(out.stdout.split()[-1]), edge)
+
     def test_starts_with_the_keys_on_top(self) -> None:
         self.assertEqual(self.edges(*[UPRIGHT[TOP]] * 10), [TOP] * 10)
 
-    def test_turns_to_each_edge_after_half_a_second(self) -> None:
+    def test_turns_to_each_edge_after_a_second(self) -> None:
         for edge in (BOTTOM, RIGHT, LEFT):
             with self.subTest(edge=edge):
-                self.assertEqual(self.edges(*[UPRIGHT[edge]] * 5), [TOP, TOP, TOP, edge, edge])
+                self.assertEqual(self.edges(*[UPRIGHT[edge]] * 7), [TOP] * 5 + [edge] * 2)
 
     def test_turns_between_any_two(self) -> None:
         for a in range(4):
             for b in range(4):
                 with self.subTest(a=a, b=b):
-                    out = self.edges(*[UPRIGHT[a]] * 4, *[UPRIGHT[b]] * 4)
-                    self.assertEqual((out[3], out[6], out[7]), (a, a, b))
+                    out = self.edges(*[UPRIGHT[a]] * 6, *[UPRIGHT[b]] * 6)
+                    self.assertEqual((out[5], out[10], out[11]), (a, a, b))
 
     def test_a_knock_does_not_turn_it(self) -> None:
-        self.assertEqual(self.edges(*[UPRIGHT[RIGHT], UPRIGHT[RIGHT], UPRIGHT[TOP]] * 5), [TOP] * 15)
+        self.assertEqual(self.edges(*[*[UPRIGHT[RIGHT]] * 4, UPRIGHT[TOP]] * 4), [TOP] * 20)
+
+    def test_moving_it_does_not_turn_it(self) -> None:
+        # Swung or carried, the sensor reads more or less than gravity.
+        for g in (0.7, 1.3):
+            with self.subTest(g=g):
+                self.assertEqual(self.edges(*[tuple(round(v * g) for v in UPRIGHT[RIGHT])] * 10), [TOP] * 10)
 
     def test_passing_through_an_edge_does_not_count_for_the_next(self) -> None:
-        self.assertEqual(self.edges(*[UPRIGHT[RIGHT]] * 3, *[UPRIGHT[BOTTOM]] * 4), [TOP] * 6 + [BOTTOM])
+        self.assertEqual(self.edges(*[UPRIGHT[RIGHT]] * 5, *[UPRIGHT[BOTTOM]] * 6), [TOP] * 10 + [BOTTOM])
 
     def test_turns_only_well_past_the_diagonal(self) -> None:
-        for degrees, edge in ((45, TOP), (58, TOP), (62, RIGHT), (118, RIGHT), (122, TOP), (148, TOP), (152, BOTTOM),
-                              (208, BOTTOM), (212, TOP), (238, TOP), (242, LEFT), (298, LEFT), (302, TOP)):
+        for degrees, edge in ((45, TOP), (63, TOP), (67, RIGHT), (113, RIGHT), (117, TOP), (153, TOP), (157, BOTTOM),
+                              (203, BOTTOM), (207, TOP), (243, TOP), (247, LEFT), (293, LEFT), (297, TOP)):
             with self.subTest(degrees=degrees):
-                self.assertEqual(self.edges(*[held(degrees)] * 6)[-1], edge)
+                self.assertEqual(self.edges(*[held(degrees)] * 8)[-1], edge)
 
     def test_diagonal_keeps_each_edge(self) -> None:
         for edge, degrees in ((RIGHT, 45), (RIGHT, 135), (BOTTOM, 135), (BOTTOM, 225), (LEFT, 225), (LEFT, 315)):
             with self.subTest(edge=edge, degrees=degrees):
-                self.assertEqual(self.edges(*[UPRIGHT[edge]] * 4, *[held(degrees)] * 6)[4:], [edge] * 6)
+                self.assertEqual(self.edges(*[UPRIGHT[edge]] * 6, *[held(degrees)] * 8)[6:], [edge] * 8)
 
     def test_lying_flat_keeps_the_last_edge(self) -> None:
         # On a table the direction it leans in is noise.
-        for tilt_back in (70, 90, -70, -90):
+        for tilt_back in (55, 70, 90, -55, -70, -90):
             for degrees in (0, 90, 180, 270):
                 with self.subTest(tilt_back=tilt_back, degrees=degrees):
-                    self.assertEqual(self.edges(*[UPRIGHT[LEFT]] * 4, *[held(degrees, tilt_back)] * 6)[4:], [LEFT] * 6)
+                    self.assertEqual(self.edges(*[UPRIGHT[LEFT]] * 6, *[held(degrees, tilt_back)] * 8)[6:], [LEFT] * 8)
 
     def test_leaning_back_still_turns(self) -> None:
-        self.assertEqual(self.edges(*[held(90, 45)] * 4)[-1], RIGHT)
+        self.assertEqual(self.edges(*[held(90, 45)] * 6)[-1], RIGHT)
 
     def test_time_without_readings_does_not_count(self) -> None:
-        # Not read while recording, touched or asleep: the half second starts again.
+        # Not read while recording, touched or asleep: the second starts again.
         down = UPRIGHT[BOTTOM]
-        out = self.run_harness([(0, down), (10000, down), (10200, down), (10400, down), (10600, down)])
-        self.assertEqual([r[3] for r in out], [TOP, TOP, TOP, TOP, BOTTOM])
+        out = self.run_harness([(0, down), (10000, down), (10200, down), (10400, down), (10600, down),
+                                (10800, down), (11000, down)])
+        self.assertEqual([r[3] for r in out], [TOP] * 6 + [BOTTOM])
 
 
 class GotchiTurnTableTest(unittest.TestCase):
