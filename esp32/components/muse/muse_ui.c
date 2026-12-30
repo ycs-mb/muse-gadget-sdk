@@ -36,6 +36,9 @@
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_console.h"
+#if MUSE_FACE
+#include "muse_face.h"
+#endif
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
@@ -265,9 +268,16 @@ static void muse_image_init(void)
     s_muse_src.header.stride = s_canvas_px * sizeof(uint16_t);
     s_muse_src.data = (const uint8_t *)&s_muse_src;   /* LVGL skips sources without data */
     muse_pixel_set_size(s_canvas_px);
+#if MUSE_FACE
+    int face_w, face_h;
+    muse_face_size(&face_w, &face_h);
+    s_muse_src.header.w = face_w;   /* not square */
+    s_muse_src.header.h = face_h;
+    s_muse_src.header.stride = face_w * sizeof(uint16_t);
+#endif
 
     for (int i = 0; i < STRIPS; i++) {
-        s_strips[i] = lv_draw_buf_create(s_canvas_px, STRIP_ROWS, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+        s_strips[i] = lv_draw_buf_create(s_muse_src.header.w, STRIP_ROWS, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
         assert(s_strips[i]);
     }
     lv_image_decoder_t *dec = lv_image_decoder_create();
@@ -277,6 +287,9 @@ static void muse_image_init(void)
     lv_image_decoder_set_get_area_cb(dec, muse_dec_get_area);
     lv_image_decoder_set_close_cb(dec, muse_dec_close);
     dec->name = "muse";
+#if MUSE_FACE
+    return;   /* the face reports its own changes */
+#endif
 
     s_cells = heap_caps_malloc(MUSE_PX_W * MUSE_PX_H * sizeof(uint16_t), MUSE_BIG_CAPS);
     s_cell_row = heap_caps_malloc(MUSE_PIXEL_MAX_PX * sizeof(uint16_t), MUSE_BIG_CAPS);
@@ -307,6 +320,22 @@ static int32_t rect_cells(const lv_area_t *r)
 
 static void invalidate_muse(void)
 {
+#if MUSE_FACE
+    muse_face_rect_t changed[MUSE_FACE_RECTS_MAX];
+    int count = muse_face_dirty(changed);
+    lv_area_t face;
+    lv_obj_get_coords(s_canvas, &face);
+    for (int i = 0; i < count; i++) {
+        lv_area_t a = {
+            face.x1 + changed[i].x,
+            face.y1 + changed[i].y,
+            face.x1 + changed[i].x + changed[i].w - 1,
+            face.y1 + changed[i].y + changed[i].h - 1,
+        };
+        lv_obj_invalidate_area(s_canvas, &a);
+    }
+    return;
+#endif
     if (!s_cells) {
         lv_obj_invalidate(s_canvas);
         return;
@@ -888,6 +917,12 @@ static void build_screen(void)
 
     /* The character. */
     muse_image_init();
+#if MUSE_FACE
+    /* Flat behind the face, and the face as low as the screen goes, under the status line. */
+    lv_obj_set_style_bg_color(face, lv_color_hex(muse_face_background()), 0);
+    lv_obj_set_style_bg_opa(face, LV_OPA_COVER, 0);
+    s_big_y = (s_h - (int)s_muse_src.header.h) / 2;
+#endif
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
@@ -948,6 +983,11 @@ static void build_screen(void)
         lv_label_set_long_mode(s_caption_lbl, LV_LABEL_LONG_MODE_DOTS);
         /* Above the page dots on a touch screen. */
         lv_obj_align(s_caption_lbl, LV_ALIGN_BOTTOM_MID, 0, s_tall ? -30 : muse_board->touch ? -24 : -3);
+#if MUSE_FACE
+        /* Over the hair, clear of the mouth; no empty band before the first one. */
+        lv_obj_align(s_caption_lbl, LV_ALIGN_TOP_MID, 0, 24);
+        lv_obj_add_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN);
+#endif
 
         s_bar = lv_obj_create(face);
         lv_obj_remove_style_all(s_bar);
@@ -1071,6 +1111,9 @@ static void build_overlays(void)
         lv_obj_set_style_bg_color(d, lv_color_hex(COLOR_DOT_OFF), 0);
         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_align(d, LV_ALIGN_BOTTOM_MID, i ? 8 : -8, -14);
+#if MUSE_FACE
+        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, i ? -10 : -26, -14);   /* beside the chin */
+#endif
         s_dots[i] = d;
     }
 
@@ -1579,6 +1622,7 @@ static void frame_tick(lv_timer_t *timer)
         .mode_t = mode_t,
         .level = s_level,
         .happy = muse_state_happiness(),
+        .idle_secs = muse_state_idle_secs(),
     };
     muse_pixel_render(&pose);
     invalidate_muse();

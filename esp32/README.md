@@ -202,6 +202,12 @@ board's pixel avatar, checks the result, then builds and flashes it. Your avatar
 stays out of git. See [`tools/muse/AVATAR_RECIPE.md`](tools/muse/AVATAR_RECIPE.md)
 for how it works and for boards that need the manual steps.
 
+The CGotchi shows an animated painted face instead
+([`avatar/sheldon_face.c`](avatar/sheldon_face.c)).
+`python3 tools/gen_sheldon_face.py` (needs Pillow and numpy) rebuilds its
+pictures from `avatar/sheldon_src/`. For the pixel avatar, turn off
+`CONFIG_MUSE_FACE_SHELDON`.
+
 To work on the UI without a board, use the
 [`simulator/`](simulator/README.md) desktop preview. It runs the production UI
 and avatar renderer in a 412 x 412 SenseCAP Watcher window, supports mouse and

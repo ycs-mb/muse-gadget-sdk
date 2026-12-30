@@ -56,6 +56,9 @@ if(CONFIG_MUSE_ENABLED)
     if(custom_avatar)
         message(STATUS "Custom avatar: components/muse/avatar/muse_pixel.c")
         list(APPEND srcs "avatar/muse_pixel.c")
+    elseif(CONFIG_MUSE_FACE_SHELDON)
+        set(muse_face TRUE)
+        list(APPEND srcs "../../avatar/sheldon_face.c" "../../avatar/sheldon_face_data.c")
     else()
         list(APPEND srcs "../../avatar/muse_pixel.c")
     endif()
@@ -101,6 +104,11 @@ idf_component_register(
     REQUIRES esp_driver_gpio esp_driver_i2c
     PRIV_REQUIRES ${muse_priv_requires}
 )
+
+# The face has its own size, background and redraw areas (muse_face.h).
+if(muse_face)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MUSE_FACE=1)
+endif()
 
 if(CONFIG_MUSE_ENABLED)
     # LVGL spins forever on a failed assert unless LV_ASSERT_HANDLER is set,
