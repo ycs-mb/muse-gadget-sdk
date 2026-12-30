@@ -131,4 +131,44 @@ menu "Muse"
             voice notes go over Home Link's own session to its paired VM and
             replies are shown as text only.
 
+    config MUSE_TTS_ENABLE
+        bool "External TTS fallback for spoken replies"
+        depends on MUSE_HATCH
+        default n
+        help
+            Opt-in fallback only. Muse's own server voice stays primary;
+            when its TTS stream is unavailable or fails, the reply text is
+            sent to an OpenAI-compatible speech endpoint and the returned
+            MP3 is played through the usual speaker path. Off by default.
+            For api.openai.com TLS also enable
+            CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY.
+
+    config MUSE_TTS_URL
+        string "External TTS endpoint URL"
+        depends on MUSE_TTS_ENABLE
+        default "https://api.openai.com/v1/audio/speech"
+
+    config MUSE_TTS_MODEL
+        string "External TTS model"
+        depends on MUSE_TTS_ENABLE
+        default "gpt-4o-mini-tts"
+
+    config MUSE_TTS_VOICE
+        string "External TTS voice"
+        depends on MUSE_TTS_ENABLE
+        default "alloy"
+
+    config MUSE_TTS_INSTRUCTIONS
+        string "External TTS voice instructions"
+        depends on MUSE_TTS_ENABLE
+        default "Medium-pitched Australian male voice, moderate pace, dry and precise delivery."
+
+    config MUSE_TTS_API_KEY
+        string "External TTS API key"
+        depends on MUSE_TTS_ENABLE
+        default ""
+        help
+            Bearer key for the external TTS endpoint. Set in the build
+            directory's sdkconfig only; never commit it.
+
 endmenu

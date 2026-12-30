@@ -52,6 +52,8 @@
 
 #include "esp_attr.h"
 #include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "sdkconfig.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -201,6 +203,7 @@ struct msg_t {
     size_t len;              /* reply text length so far */
     char tail[128];          /* its last characters, for the caption */
     bool done;
+    bool tts_fallback_tried; /* external TTS fallback already attempted */
     tts_t tts;
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* how long it is; 0 until the MP3 has all arrived */
@@ -1494,6 +1497,8 @@ static void on_chat_ack(stream_t *s)
 
 /* ---- Turn: speech ---- */
 
+static bool tts_fallback(int i);   /* external TTS, opt-in; defined below */
+
 static void start_tts(void)
 {
     if (s_turn.tts_msg >= 0) {
@@ -1522,6 +1527,22 @@ static void start_tts(void)
                  id);
         int64_t sid = open_stream(K_TTS, "GET", path, nullptr, "audio/mpeg", nullptr, true);
         if (!sid) {
+            /* Muse's own voice is unreachable: try the external fallback
+             * before giving up on speech for this message. */
+            m.pcm_start = s_turn.pcm_out;
+            m.pcm_frames = 0;
+            m.tts = TTS_ACTIVE;
+            s_turn.tts_msg = i;
+            s_turn.mp3_len = 0;
+            s_turn.mp3_ended = false;
+            s_turn.down_rate = 0;
+            mp3dec_init(&s_turn.dec);
+            show_reply_start(m);
+            if (tts_fallback(i)) {
+                return;
+            }
+            m.tts = TTS_FINISHED;
+            s_turn.tts_msg = -1;
             disconnect("tts open failed");
             turn_fail("CAN'T REACH MUSE");
             return;
@@ -1552,6 +1573,90 @@ static void tts_data(const uint8_t *data, size_t len)
     s_turn.mp3_len += len;
 }
 
+/*
+ * External TTS fallback (CONFIG_MUSE_TTS_ENABLE, off by default). Muse's
+ * own server voice is always tried first; this runs only when that stream
+ * could not be opened, errored, or delivered no audio. It POSTs the reply
+ * text to an OpenAI-compatible speech endpoint and feeds the MP3 into the
+ * same buffer/decoder/speaker path. Blocking, on the session task: the
+ * turn is waiting on speech either way. Returns true when audio arrived.
+ */
+#if CONFIG_MUSE_TTS_ENABLE
+static esp_err_t tts_fallback_http(esp_http_client_event_t *evt)
+{
+    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
+        tts_data((const uint8_t *)evt->data, (size_t)evt->data_len);
+    }
+    return ESP_OK;
+}
+#endif
+
+static bool tts_fallback(int i)
+{
+#if CONFIG_MUSE_TTS_ENABLE
+    msg_t &m = s_turn.msgs[i];
+    if (m.tts_fallback_tried || !s_turn.texts || !CONFIG_MUSE_TTS_API_KEY[0]) {
+        return false;
+    }
+    m.tts_fallback_tried = true;
+    const char *text = s_turn.texts + i * TEXT_MAX;
+    if (!text[0]) {
+        return false;
+    }
+    cJSON *body = cJSON_CreateObject();
+    if (!body) {
+        return false;
+    }
+    cJSON_AddStringToObject(body, "model", CONFIG_MUSE_TTS_MODEL);
+    cJSON_AddStringToObject(body, "voice", CONFIG_MUSE_TTS_VOICE);
+    cJSON_AddStringToObject(body, "input", text);
+    cJSON_AddStringToObject(body, "instructions", CONFIG_MUSE_TTS_INSTRUCTIONS);
+    cJSON_AddStringToObject(body, "response_format", "mp3");
+    char *json = cJSON_PrintUnformatted(body);
+    cJSON_Delete(body);
+    if (!json) {
+        return false;
+    }
+    esp_http_client_config_t cfg = {};
+    cfg.url = CONFIG_MUSE_TTS_URL;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.timeout_ms = 30000;
+    cfg.buffer_size = 4096;
+    cfg.buffer_size_tx = 4096;
+    cfg.event_handler = tts_fallback_http;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) {
+        free(json);
+        return false;
+    }
+    char auth[300];
+    snprintf(auth, sizeof(auth), "Bearer %s", CONFIG_MUSE_TTS_API_KEY);
+    esp_http_client_set_header(c, "Authorization", auth);
+    esp_http_client_set_header(c, "Content-Type", "application/json");
+    esp_http_client_set_header(c, "Accept", "audio/mpeg");
+    /* Some providers sit behind a CDN that rejects the ESP32 default UA. */
+    esp_http_client_set_header(c, "User-Agent", "Mozilla/5.0 (compatible; MuseGadget/1.0)");
+    esp_http_client_set_post_field(c, json, (int)strlen(json));
+    ESP_LOGI(TAG, "Muse voice unavailable; external TTS fallback for message %s", m.id);
+    esp_err_t err = esp_http_client_perform(c);
+    int status = esp_http_client_get_status_code(c);
+    esp_http_client_cleanup(c);
+    free(json);
+    if (err != ESP_OK || status != 200 || !s_turn.mp3_len) {
+        ESP_LOGW(TAG, "external TTS fallback failed: err %d, HTTP %d, %u bytes",
+                 (int)err, status, (unsigned)s_turn.mp3_len);
+        s_turn.mp3_len = 0;
+        return false;
+    }
+    s_turn.mp3_ended = true;   /* decode() drains it, then finishes */
+    return true;
+#else
+    (void)i;
+    return false;
+#endif
+}
+
 static void tts_end(stream_t *s, bool ok)
 {
     int i = s->msg;
@@ -1559,8 +1664,10 @@ static void tts_end(stream_t *s, bool ok)
     if (i < 0 || i != s_turn.tts_msg) {
         return;
     }
-    if (ok) {
+    if (ok && s_turn.mp3_len) {
         s_turn.mp3_ended = true;   /* decode() drains the rest, then finishes */
+    } else if (tts_fallback(i)) {
+        /* Fallback audio is buffered; decode() takes it from here. */
     } else {
         s_turn.msgs[i].tts = TTS_FINISHED;
         s_turn.tts_msg = -1;
