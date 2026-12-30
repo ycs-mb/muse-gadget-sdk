@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The CGotchi's screen flip from its accelerometer (boards/cheeko_gotchi_motion.h)."""
+"""Which way up the CGotchi is held, from its accelerometer (boards/cheeko_gotchi_motion.h)."""
 
 from __future__ import annotations
 
@@ -39,7 +39,9 @@ def held(degrees: float, tilt_back: float = 0) -> tuple[int, int, int]:
             round(1000 * math.sin(b)))
 
 
-UPRIGHT, UPSIDE_DOWN = held(0), held(180)
+# The edges, as gotchi_edge_t numbers them, and the turn that brings each one up.
+TOP, BOTTOM, RIGHT, LEFT = range(4)
+UPRIGHT = {TOP: held(0), BOTTOM: held(180), RIGHT: held(90), LEFT: held(270)}
 
 
 class GotchiMotionTest(unittest.TestCase):
@@ -85,8 +87,8 @@ class GotchiMotionTest(unittest.TestCase):
         proc = subprocess.run([str(self.binary)], input="\n".join(lines), text=True, capture_output=True, check=True)
         return [list(map(int, line.split())) for line in proc.stdout.splitlines()]
 
-    def flips(self, *positions: tuple[int, int, int]) -> list[int]:
-        """Whether the picture is flipped after each reading, one every STEP_MS."""
+    def edges(self, *positions: tuple[int, int, int]) -> list[int]:
+        """The edge that's up after each reading, one every STEP_MS."""
         return [r[3] for r in self.run_harness([(i * STEP_MS, p) for i, p in enumerate(positions)])]
 
     def test_axes(self) -> None:
@@ -94,44 +96,53 @@ class GotchiMotionTest(unittest.TestCase):
             with self.subTest(mg=mg):
                 self.assertEqual(self.run_harness([(0, mg)])[0][:3], list(mg))
 
-    def test_starts_upright(self) -> None:
-        self.assertEqual(self.flips(*[UPRIGHT] * 10), [0] * 10)
+    def test_starts_with_the_keys_on_top(self) -> None:
+        self.assertEqual(self.edges(*[UPRIGHT[TOP]] * 10), [TOP] * 10)
 
-    def test_turns_over_after_half_a_second(self) -> None:
-        self.assertEqual(self.flips(*[UPSIDE_DOWN] * 5), [0, 0, 0, 1, 1])
+    def test_turns_to_each_edge_after_half_a_second(self) -> None:
+        for edge in (BOTTOM, RIGHT, LEFT):
+            with self.subTest(edge=edge):
+                self.assertEqual(self.edges(*[UPRIGHT[edge]] * 5), [TOP, TOP, TOP, edge, edge])
 
-    def test_turns_back(self) -> None:
-        self.assertEqual(self.flips(*[UPSIDE_DOWN] * 4, *[UPRIGHT] * 4), [0, 0, 0, 1, 1, 1, 1, 0])
+    def test_turns_between_any_two(self) -> None:
+        for a in range(4):
+            for b in range(4):
+                with self.subTest(a=a, b=b):
+                    out = self.edges(*[UPRIGHT[a]] * 4, *[UPRIGHT[b]] * 4)
+                    self.assertEqual((out[3], out[6], out[7]), (a, a, b))
 
     def test_a_knock_does_not_turn_it(self) -> None:
-        self.assertEqual(self.flips(*[UPSIDE_DOWN, UPSIDE_DOWN, UPRIGHT] * 5), [0] * 15)
+        self.assertEqual(self.edges(*[UPRIGHT[RIGHT], UPRIGHT[RIGHT], UPRIGHT[TOP]] * 5), [TOP] * 15)
 
-    def test_on_its_side_keeps_the_last_way_up(self) -> None:
-        for side in (held(90), held(270)):
-            with self.subTest(side=side):
-                self.assertEqual(self.flips(*[side] * 6), [0] * 6)
-                self.assertEqual(self.flips(*[UPSIDE_DOWN] * 4, *[side] * 6)[4:], [1] * 6)
+    def test_passing_through_an_edge_does_not_count_for_the_next(self) -> None:
+        self.assertEqual(self.edges(*[UPRIGHT[RIGHT]] * 3, *[UPRIGHT[BOTTOM]] * 4), [TOP] * 6 + [BOTTOM])
 
     def test_turns_only_well_past_the_diagonal(self) -> None:
-        for degrees, flipped in ((135, 0), (148, 0), (152, 1), (208, 1), (212, 0), (225, 0)):
+        for degrees, edge in ((45, TOP), (58, TOP), (62, RIGHT), (118, RIGHT), (122, TOP), (148, TOP), (152, BOTTOM),
+                              (208, BOTTOM), (212, TOP), (238, TOP), (242, LEFT), (298, LEFT), (302, TOP)):
             with self.subTest(degrees=degrees):
-                self.assertEqual(self.flips(*[held(degrees)] * 6)[-1], flipped)
+                self.assertEqual(self.edges(*[held(degrees)] * 6)[-1], edge)
 
-    def test_lying_flat_keeps_the_last_way_up(self) -> None:
+    def test_diagonal_keeps_each_edge(self) -> None:
+        for edge, degrees in ((RIGHT, 45), (RIGHT, 135), (BOTTOM, 135), (BOTTOM, 225), (LEFT, 225), (LEFT, 315)):
+            with self.subTest(edge=edge, degrees=degrees):
+                self.assertEqual(self.edges(*[UPRIGHT[edge]] * 4, *[held(degrees)] * 6)[4:], [edge] * 6)
+
+    def test_lying_flat_keeps_the_last_edge(self) -> None:
         # On a table the direction it leans in is noise.
         for tilt_back in (70, 90, -70, -90):
-            with self.subTest(tilt_back=tilt_back):
-                self.assertEqual(self.flips(*[held(180, tilt_back)] * 6), [0] * 6)
-                self.assertEqual(self.flips(*[UPSIDE_DOWN] * 4, *[held(0, tilt_back)] * 6)[4:], [1] * 6)
+            for degrees in (0, 90, 180, 270):
+                with self.subTest(tilt_back=tilt_back, degrees=degrees):
+                    self.assertEqual(self.edges(*[UPRIGHT[LEFT]] * 4, *[held(degrees, tilt_back)] * 6)[4:], [LEFT] * 6)
 
     def test_leaning_back_still_turns(self) -> None:
-        self.assertEqual(self.flips(*[held(180, 45)] * 4)[-1], 1)
+        self.assertEqual(self.edges(*[held(90, 45)] * 4)[-1], RIGHT)
 
     def test_time_without_readings_does_not_count(self) -> None:
         # Not read while recording, touched or asleep: the half second starts again.
-        out = self.run_harness([(0, UPSIDE_DOWN), (10000, UPSIDE_DOWN), (10200, UPSIDE_DOWN), (10400, UPSIDE_DOWN),
-                                (10600, UPSIDE_DOWN)])
-        self.assertEqual([r[3] for r in out], [0, 0, 0, 0, 1])
+        down = UPRIGHT[BOTTOM]
+        out = self.run_harness([(0, down), (10000, down), (10200, down), (10400, down), (10600, down)])
+        self.assertEqual([r[3] for r in out], [TOP, TOP, TOP, TOP, BOTTOM])
 
 
 if __name__ == "__main__":

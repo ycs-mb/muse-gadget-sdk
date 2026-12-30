@@ -52,6 +52,12 @@ static bool short_screen(void)
 {
     return !muse_board->round && muse_board->height < 300;
 }
+
+/* The CGotchi upright, 240 px: smaller type, so a row's name and value both fit. */
+static bool narrow_screen(void)
+{
+    return muse_board->width < 260;
+}
 #define MAX_APS 12
 
 #define COLOR_TEXT 0xf2efff
@@ -195,7 +201,11 @@ static lv_obj_t *back_button(lv_obj_t *p)
     lv_obj_t *b = lv_button_create(p);
     lv_obj_remove_style_all(b);
     lv_obj_set_size(b, 56, 48);
-    lv_obj_align(b, LV_ALIGN_TOP_MID, -112, short_screen() ? 0 : 28);
+    if (short_screen()) {
+        lv_obj_align(b, LV_ALIGN_TOP_LEFT, 8, 0);
+    } else {
+        lv_obj_align(b, LV_ALIGN_TOP_MID, -112, 28);
+    }
     lv_obj_add_event_cb(b, on_back, LV_EVENT_CLICKED, NULL);
     lv_obj_t *arrow = label(b, &lv_font_montserrat_20, COLOR_ACCENT, LV_SYMBOL_LEFT);
     lv_obj_center(arrow);
@@ -213,8 +223,9 @@ static lv_obj_t *page(lv_obj_t *tile, const char *title, bool back, lv_obj_t **l
     catch_swipes(p);
 
     lv_obj_t *t = label(p, &lv_font_unscii_16, COLOR_ACCENT, title);
-    lv_obj_set_style_text_letter_space(t, 2, 0);
-    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, short_screen() ? 16 : 44);
+    /* A narrow screen's longest titles only fit beside the back arrow, not centred over it. */
+    lv_obj_set_style_text_letter_space(t, narrow_screen() ? 0 : 2, 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, back && narrow_screen() ? 20 : 0, short_screen() ? 16 : 44);
 
     if (back) {
         back_button(p);
@@ -246,10 +257,10 @@ static lv_obj_t *card(lv_obj_t *list, bool clickable)
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(c, lv_color_hex(COLOR_CARD), 0);
     lv_obj_set_style_bg_color(c, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
-    lv_obj_set_style_pad_hor(c, 16, 0);
+    lv_obj_set_style_pad_hor(c, narrow_screen() ? 10 : 16, 0);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(c, 12, 0);
+    lv_obj_set_style_pad_column(c, narrow_screen() ? 8 : 12, 0);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     return c;
 }
@@ -262,14 +273,15 @@ static lv_obj_t *row(lv_obj_t *list, const char *icon, const char *text, lv_obj_
     if (icon) {
         label(c, &lv_font_montserrat_20, COLOR_ACCENT, icon);
     }
-    lv_obj_t *t = label(c, &lv_font_montserrat_20, COLOR_TEXT, text);
+    const lv_font_t *font = narrow_screen() ? &lv_font_montserrat_16 : &lv_font_montserrat_20;
+    lv_obj_t *t = label(c, font, COLOR_TEXT, text);
     lv_obj_set_flex_grow(t, 1);
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_DOTS);
     /* One line each: dots cut a long name off instead of wrapping it out of the row. */
-    lv_obj_set_height(t, lv_font_get_line_height(&lv_font_montserrat_20));
+    lv_obj_set_height(t, lv_font_get_line_height(font));
     if (value_out) {
         lv_obj_t *v = label(c, &lv_font_montserrat_16, COLOR_DIM, "");
-        lv_obj_set_style_max_width(v, 130, 0);
+        lv_obj_set_style_max_width(v, narrow_screen() ? 90 : 130, 0);
         lv_label_set_long_mode(v, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_height(v, lv_font_get_line_height(&lv_font_montserrat_16));
         *value_out = v;
@@ -298,7 +310,7 @@ static lv_obj_t *button(lv_obj_t *list, const char *text, uint32_t color, lv_eve
 {
     lv_obj_t *b = card(list, true);
     lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_t *l = label(b, &lv_font_montserrat_20, color, text);
+    lv_obj_t *l = label(b, narrow_screen() ? &lv_font_montserrat_16 : &lv_font_montserrat_20, color, text);
     lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     if (label_out) {
         *label_out = l;
@@ -525,13 +537,14 @@ static void build_keyboard(void)
     } else {
         int w = muse_board->width - 16;
         int h = muse_board->height - y - 8;
-        lv_obj_set_size(s_text_kb, w, LV_MIN(h, w * 206 / 384));
+        lv_obj_set_size(s_text_kb, w, LV_MIN(h, narrow_screen() ? w * 3 / 4 : w * 206 / 384));   /* taller keys, being narrower */
     }
     lv_obj_align(s_text_kb, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_set_style_bg_opa(s_text_kb, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_all(s_text_kb, 2, 0);
     lv_obj_set_style_pad_gap(s_text_kb, 4, 0);
-    lv_obj_set_style_text_font(s_text_kb, &lv_font_montserrat_20, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_text_kb, narrow_screen() ? &lv_font_montserrat_16 : &lv_font_montserrat_20,
+                               LV_PART_ITEMS);
     lv_obj_set_style_bg_color(s_text_kb, lv_color_hex(COLOR_CARD), LV_PART_ITEMS);
     lv_obj_set_style_text_color(s_text_kb, lv_color_hex(COLOR_TEXT), LV_PART_ITEMS);
     lv_obj_set_style_radius(s_text_kb, 8, LV_PART_ITEMS);
@@ -554,7 +567,7 @@ static void build_text_page(lv_obj_t *tile)
 
     /* Between the back arrow and its mirror image. */
     s_text_title = label(s_text, &lv_font_montserrat_20, COLOR_ACCENT, "");
-    lv_obj_set_width(s_text_title, 150);
+    lv_obj_set_width(s_text_title, LV_MIN(150, muse_board->width - 128));
     lv_obj_set_style_text_align(s_text_title, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_text_title, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_align(s_text_title, LV_ALIGN_TOP_MID, 0, short_screen() ? 12 : 40);
@@ -1322,19 +1335,20 @@ static const page_t SLEEP = { &s_sleep, build_sleep_page };
 static const page_t BATTERY = { &s_battery, build_battery_page };
 static const page_t UPDATE = { &s_update, build_update_page };
 static const page_t POWER = { &s_power, build_power_page };
+static const page_t *const PAGES[] = { &WIFI, &HATCH, &BLE, &SOUND, &SLEEP, &BATTERY, &UPDATE, &POWER };
+#define PAGE_COUNT (int)(sizeof(PAGES) / sizeof(PAGES[0]))
 
 /* Bench: open the settings pages one after another (serial key o), so each
  * can be screenshotted; after the last, back to the list. Runs in the UI task. */
 void muse_settings_ui_bench_next(void)
 {
-    static const page_t *const order[] = { &WIFI, &HATCH, &BLE, &SOUND, &SLEEP, &BATTERY, &UPDATE, &POWER };
     static int i;
-    if (i == (int)(sizeof(order) / sizeof(order[0]))) {
+    if (i == PAGE_COUNT) {
         i = 0;
         show(s_home);
         return;
     }
-    const page_t *page = order[i++];
+    const page_t *page = PAGES[i++];
     if (!*page->obj) {
         page->build(s_tile);
     }
@@ -1401,6 +1415,10 @@ static void tick_home(void)
 
 /* ---------- public ---------- */
 
+/* Across a rebuild: the page to open (NULL for home) and its scroll, or -1. */
+static const page_t *s_reopen;
+static int32_t s_reopen_scroll = -1;
+
 void muse_settings_ui_build(lv_obj_t *tile)
 {
     if (muse_board->round && muse_board->height < 466) {
@@ -1409,6 +1427,38 @@ void muse_settings_ui_build(lv_obj_t *tile)
     s_tile = tile;
     build_home(tile);
     show(s_home);
+    if (s_reopen_scroll >= 0) {
+        if (s_reopen) {
+            s_reopen->build(tile);
+            show(*s_reopen->obj);
+        }
+        muse_settings_ui_tick(true);   /* its lists, or there's nothing to scroll */
+        lv_obj_t *list = lv_obj_get_child(s_current, -1);
+        lv_obj_update_layout(list);
+        lv_obj_scroll_to_y(list, s_reopen_scroll, LV_ANIM_OFF);
+        s_reopen = NULL;
+        s_reopen_scroll = -1;
+    }
+}
+
+void muse_settings_ui_close(bool reopen)
+{
+    if (!s_current) {
+        return;   /* not built on this board */
+    }
+    s_reopen_scroll = reopen ? LV_MAX(lv_obj_get_scroll_y(lv_obj_get_child(s_current, -1)), 0) : -1;
+    for (int i = 0; i < PAGE_COUNT; i++) {
+        if (reopen && *PAGES[i]->obj && *PAGES[i]->obj == s_current) {
+            s_reopen = PAGES[i];
+        }
+        *PAGES[i]->obj = NULL;
+    }
+    s_home = s_text = s_current = s_home_update = NULL;
+}
+
+bool muse_settings_ui_typing(void)
+{
+    return s_text && s_current == s_text;
 }
 
 void muse_settings_ui_tick(bool visible)

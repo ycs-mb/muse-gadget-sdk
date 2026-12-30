@@ -207,8 +207,8 @@ The CGotchi shows an animated painted face instead
 `python3 tools/gen_sheldon_face.py` (needs Pillow and numpy) rebuilds its
 pictures from `avatar/sheldon_src/`. For the pixel avatar, turn off
 `CONFIG_MUSE_FACE_SHELDON`.
-The picture and the touch turn over when you hold it upside down (keys at the
-bottom); the log line `accelerometer:` names the sensor it found at startup.
+The picture and the touch turn to whichever edge you hold up, portrait included;
+the log line `accelerometer:` names the sensor it found at startup.
 
 To work on the UI without a board, use the
 [`simulator/`](simulator/README.md) desktop preview. It runs the production UI

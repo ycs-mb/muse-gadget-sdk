@@ -59,7 +59,7 @@ static const char *TAG = "board";
 
 #define LCD_W 296
 #define LCD_H 240
-#define LCD_GAP_X 24               /* 296 of the controller's 320 lines reach the glass */
+#define LCD_GAP 24                 /* 296 of the controller's 320 lines reach the glass */
 #define LCD_HOST SPI2_HOST
 #define LCD_SCLK GPIO_NUM_9
 #define LCD_MOSI GPIO_NUM_10
@@ -392,7 +392,7 @@ static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
         data->state = n == 1 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     }
     data->point.x = last_x;
-    data->point.y = last_y;   /* LVGL turns it with the display */
+    data->point.y = last_y;
 }
 
 /* The accelerometer shares the codecs' bus. Its interrupt pin isn't known, so
@@ -430,41 +430,70 @@ static esp_err_t accel_init(void)
 }
 
 /*
- * Landscape: rows and columns exchanged, and one of them reversed. With the
- * keys on top that's the row order, which puts the visible window 24 lines into
- * the 320-line GRAM; upside down it's the column order, and the window starts
- * at 0. The panel finishes a queued draw before it takes the new order.
+ * The panel is portrait, with the picture's right edge up; landscape exchanges
+ * rows and columns. Reversing the rows (MY) puts the visible window 24 lines
+ * into the 320-line GRAM. The panel finishes a queued draw before it takes the
+ * new order. Touch reports in the keys-on-top frame, which LVGL's rotation
+ * turns to match. The hints follow the keys round: Vol+ and the middle one.
  */
-static void panel_orient(bool flipped)
+typedef struct {
+    const char *name;
+    bool swap, mx, my;
+    int16_t gap_x, gap_y;
+    lv_display_rotation_t rotation;
+    muse_button_hint_t talk_hint, aux_hint;
+} turn_t;
+
+static const turn_t s_turns[] = {
+    [GOTCHI_TOP_UP] = { "keys on top", true, false, true, LCD_GAP, 0, LV_DISPLAY_ROTATION_0,
+                        { LV_ALIGN_TOP_RIGHT, -16, 4 }, { LV_ALIGN_TOP_MID, 0, 4 } },
+    /* The middle key is under the face's chin: no icon there. */
+    [GOTCHI_BOTTOM_UP] = { "keys at the bottom", true, true, false, 0, 0, LV_DISPLAY_ROTATION_180,
+                           { LV_ALIGN_BOTTOM_LEFT, 16, -8 }, { LV_ALIGN_DEFAULT, 0, 0 } },
+    [GOTCHI_RIGHT_UP] = { "keys on the left", false, false, false, 0, 0, LV_DISPLAY_ROTATION_270,
+                          { LV_ALIGN_TOP_LEFT, 4, 8 }, { LV_ALIGN_LEFT_MID, 4, 0 } },
+    [GOTCHI_LEFT_UP] = { "keys on the right", false, true, true, 0, LCD_GAP, LV_DISPLAY_ROTATION_90,
+                         { LV_ALIGN_BOTTOM_RIGHT, -4, -32 }, { LV_ALIGN_RIGHT_MID, -4, 0 } },
+};
+
+static void panel_turn(const turn_t *t)
 {
-    esp_lcd_panel_mirror(s_panel, flipped, !flipped);
-    esp_lcd_panel_set_gap(s_panel, flipped ? 0 : LCD_GAP_X, 0);
+    esp_lcd_panel_swap_xy(s_panel, t->swap);
+    esp_lcd_panel_mirror(s_panel, t->mx, t->my);
+    esp_lcd_panel_set_gap(s_panel, t->gap_x, t->gap_y);
 }
 
+static muse_board_t s_board;
+
 /* On LVGL's task, so nothing draws meanwhile. */
-static bool auto_flip(void)
+static bool auto_turn(void)
 {
-    static gotchi_flip_t flip;
+    static gotchi_turn_t turn;
     static int64_t next_ms;
     int64_t now_ms = esp_timer_get_time() / 1000;
     if (!s_accel || now_ms < next_ms) {
-        return flip.flipped;
+        return false;
     }
     next_ms = now_ms + ACCEL_POLL_MS;
     uint8_t reg = 0x28 | 0x80, d[6];   /* OUT_X_L, counting up */
     if (i2c_master_transmit_receive(s_accel, &reg, 1, d, sizeof(d), 20) != ESP_OK) {
-        return flip.flipped;
+        return false;
     }
     int mg[3];
     gotchi_motion_decode(d, mg);
-    bool was = flip.flipped;
-    if (gotchi_flip_update(&flip, mg, now_ms) != was) {
-        ESP_LOGI(TAG, "held %s: x %d y %d z %d mg", was ? "keys up" : "keys down", mg[0], mg[1], mg[2]);
-        panel_orient(flip.flipped);
-        /* Turns the touch points too, and redraws everything. */
-        lv_display_set_rotation(s_disp, flip.flipped ? LV_DISPLAY_ROTATION_180 : LV_DISPLAY_ROTATION_0);
+    gotchi_edge_t was = turn.up;
+    if (gotchi_turn_update(&turn, mg, now_ms) == was) {
+        return false;
     }
-    return flip.flipped;
+    const turn_t *t = &s_turns[turn.up];
+    ESP_LOGI(TAG, "held with the %s: x %d y %d z %d mg", t->name, mg[0], mg[1], mg[2]);
+    panel_turn(t);
+    lv_display_set_rotation(s_disp, t->rotation);   /* the size and the touch points */
+    s_board.width = t->swap ? LCD_W : LCD_H;
+    s_board.height = t->swap ? LCD_H : LCD_W;
+    s_board.talk_hint = t->talk_hint;
+    s_board.aux_hint = t->aux_hint;
+    return true;
 }
 
 static lv_display_t *display_start(lv_indev_t **touch)
@@ -514,8 +543,7 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (esp_lcd_panel_reset(s_panel) != ESP_OK || esp_lcd_panel_init(s_panel) != ESP_OK) {
         return NULL;
     }
-    esp_lcd_panel_swap_xy(s_panel, true);
-    panel_orient(false);
+    panel_turn(&s_turns[GOTCHI_TOP_UP]);
     esp_lcd_panel_disp_on_off(s_panel, true);
 
     esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
@@ -560,7 +588,7 @@ static lv_display_t *display_start(lv_indev_t **touch)
         ESP_LOGW(TAG, "CST810 touch not found");
     }
     if (accel_init() != ESP_OK) {
-        ESP_LOGW(TAG, "no accelerometer: the picture won't turn over");
+        ESP_LOGW(TAG, "no accelerometer: the picture won't turn");
     }
     if (esp_lv_adapter_start() != ESP_OK) {
         return NULL;
@@ -697,7 +725,7 @@ static esp_err_t power_off(void)
     return ESP_FAIL;
 }
 
-static const muse_board_t s_board = {
+static muse_board_t s_board = {   /* auto_turn keeps the size and hints current */
     .name = "CGotchi",
     .width = LCD_W,
     .height = LCD_H,
@@ -716,7 +744,7 @@ static const muse_board_t s_board = {
     .display_unlock = esp_lv_adapter_unlock,
     .set_brightness = set_brightness,
     .panel_sleep = panel_sleep,
-    .auto_flip = auto_flip,
+    .auto_turn = auto_turn,
     .audio_init = audio_init,
     .mic_slot = -1,             /* mix the two mics */
     .set_mic_gain = set_mic_gain,

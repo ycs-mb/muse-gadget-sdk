@@ -75,11 +75,10 @@ typedef struct {
      * so the chip can light-sleep. Buttons still wake it. NULL: LVGL keeps
      * running. */
     void (*display_pause)(bool pause);
-    /* Turns the picture and the touch upside down with the device. Called every
-     * frame on LVGL's task while the screen is on and may turn; returns whether
-     * it's flipped now, with the buttons on the opposite edge from their hints.
-     * NULL: it stays put. */
-    bool (*auto_flip)(void);
+    /* Turns the picture and the touch with the device. Called every frame on
+     * LVGL's task while the screen is on and may turn. Returns true when it
+     * did: width, height and the hints have changed. NULL: it stays put. */
+    bool (*auto_turn)(void);
 
     /* Codec handles for one duplex, 2-slot I2S bus, not yet opened. */
     esp_err_t (*audio_init)(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic);

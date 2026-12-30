@@ -128,6 +128,7 @@ static SemaphoreHandle_t s_image_mutex;
 static uint16_t *s_image_buf;
 static lv_area_t s_image_area;
 static bool s_image_dirty;
+static int s_image_w, s_image_h;    /* the screen when its size was last asked: an image is made to fit */
 static bool s_ready;
 
 static float s_level;
@@ -277,10 +278,18 @@ static void muse_image_init(void)
 #endif
 
     for (int i = 0; i < STRIPS; i++) {
+        if (s_strips[i]) {   /* built before, the other way up */
+            lv_draw_buf_destroy(s_strips[i]);
+        }
         s_strips[i] = lv_draw_buf_create(s_muse_src.header.w, STRIP_ROWS, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
         assert(s_strips[i]);
     }
-    lv_image_decoder_t *dec = lv_image_decoder_create();
+    s_cells_valid = false;
+    static lv_image_decoder_t *dec;
+    if (dec) {
+        return;
+    }
+    dec = lv_image_decoder_create();
     assert(dec);
     lv_image_decoder_set_info_cb(dec, muse_dec_info);
     lv_image_decoder_set_open_cb(dec, muse_dec_open);
@@ -458,6 +467,7 @@ static void build_button_icons(lv_obj_t *face)
 
     /* Without touch the aux button opens the menu rather than sleeping. A board
      * that leaves aux_hint out has no button to put an icon beside. */
+    s_aux_icon = NULL;
     if (a->align == LV_ALIGN_DEFAULT) {
         return;
     }
@@ -943,9 +953,9 @@ static void build_screen(void)
     lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(status, s_small ? 4 : 8, 0);
-    if (muse_board->aux_hint.align == LV_ALIGN_TOP_MID) {
-        /* The middle key's icon is already top centre (CGotchi): keep the
-         * status to the left so the two don't draw over each other. */
+    if (muse_board->touch && s_small && s_w > s_h) {
+        /* The CGotchi in landscape: the face reaches the top centre, and so
+         * may the middle key's icon. Keep the status to the left of them. */
         lv_obj_align(status, LV_ALIGN_TOP_LEFT, 8, 6);
     } else {
         lv_obj_align(status, LV_ALIGN_TOP_MID, 0, s_small ? 1 : 20 + s_dy);
@@ -984,7 +994,11 @@ static void build_screen(void)
         /* Above the page dots on a touch screen. */
         lv_obj_align(s_caption_lbl, LV_ALIGN_BOTTOM_MID, 0, s_tall ? -30 : muse_board->touch ? -24 : -3);
 #if MUSE_FACE
-        /* Over the hair, clear of the mouth; no empty band before the first one. */
+        /* Over the hair, clear of the mouth; no empty band before the first
+         * one. Upright there's room above the hair, so twice the lines. */
+        if (s_h > s_w) {
+            lv_obj_set_height(s_caption_lbl, 4 * 8 + 3 * 2 + 4);
+        }
         lv_obj_align(s_caption_lbl, LV_ALIGN_TOP_MID, 0, 24);
         lv_obj_add_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN);
 #endif
@@ -1054,10 +1068,10 @@ static void image_sync(void)
     if (s_image_buf && !s_image_dsc.data) {
         s_image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
         s_image_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-        s_image_dsc.header.w = s_w;
-        s_image_dsc.header.h = s_h;
-        s_image_dsc.header.stride = s_w * sizeof(uint16_t);
-        s_image_dsc.data_size = (size_t)s_w * s_h * sizeof(uint16_t);
+        s_image_dsc.header.w = s_image_w;
+        s_image_dsc.header.h = s_image_h;
+        s_image_dsc.header.stride = s_image_w * sizeof(uint16_t);
+        s_image_dsc.data_size = (size_t)s_image_w * s_image_h * sizeof(uint16_t);
         s_image_dsc.data = (const uint8_t *)s_image_buf;
         muse_menu_close();
         lv_image_set_src(s_image, &s_image_dsc);
@@ -1177,7 +1191,9 @@ static void build_overlays(void)
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(s_cover, on_cover_event, LV_EVENT_PRESS_LOST, NULL);
 
-    if (s_indev) {
+    static bool watching;   /* the input device outlives a rebuild */
+    if (s_indev && !watching) {
+        watching = true;
         lv_indev_add_event_cb(s_indev, on_any_press, LV_EVENT_PRESSED, NULL);
 #ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
         if (s_tv) {
@@ -1510,25 +1526,77 @@ static void update_status(muse_mode_t mode, float now)
     update_power(now);
 }
 
-/* The picture turns over with the device, but not under a finger or while
- * recording. The key icons go then: they'd point at the wrong edge. */
-static void update_flip(muse_mode_t mode)
+static void size_layout(void)
 {
-    static bool shown;
-    if (!muse_board->auto_flip || mode == MUSE_MODE_LISTENING ||
+    s_w = muse_board->width;
+    s_h = muse_board->height;
+    /* The full layout is drawn for a screen about 466 px tall; a shorter
+     * rectangle (the CGotchi's 296x240) gets the compact one. */
+    s_small = s_h < 200 || s_w < 200 || (!muse_board->round && s_h < 300);
+    s_tall = s_small && s_h >= s_w + 64;
+    /* Small screens keep room for the status line and button icons. A narrow
+     * one is as wide as Muse gets, in whole pixels. */
+    s_canvas_px = s_small ? s_h * 3 / 4 : MUSE_PX_W * 5;
+    if (s_canvas_px > s_w) {
+        s_canvas_px = s_w / MUSE_PX_W * MUSE_PX_W;
+    }
+    s_dy = (s_h - 466) / 2;
+    if (!s_small && muse_board->round && s_dy < 0) {
+        /* A shorter screen moves the labels out towards its edges, but a
+         * smaller circle's edges curve away from them. Keep them where they
+         * are and shrink Muse to whole pixels that fit between them. */
+        s_canvas_px = (MUSE_PX_W * 5 + 2 * s_dy) / MUSE_PX_W * MUSE_PX_W;
+        s_dy = 0;
+    }
+}
+
+static void build_ui(void)
+{
+    build_screen();
+    if (s_settings) {
+        muse_settings_ui_build(s_settings);
+    } else {
+        muse_menu_build(lv_screen_active(), s_w, s_h);
+    }
+    build_overlays();
+}
+
+/* Builds everything again for the board's new size and hints. */
+static void rebuild_ui(void)
+{
+    bool settings = s_tv && lv_tileview_get_tile_active(s_tv) == s_settings;
+    muse_settings_ui_close(settings);
+    lv_obj_clean(lv_screen_active());
+    lv_obj_delete(s_pair);
+    lv_obj_delete(s_cover);
+
+    /* What the widgets were last told: the new ones haven't been. */
+    s_shown_state = s_shown_lit = s_ring_value = s_shown_page = s_shown_speaker = -1;
+    s_answer = s_page_for = -1;
+    s_shown_name = NULL;
+    s_meter_visible = true;
+    s_caption_version = 0;
+    s_next_power_update = s_next_settings_tick = 0;
+
+    size_layout();
+    build_ui();
+    if (settings) {
+        lv_obj_update_layout(s_tv);
+        lv_tileview_set_tile(s_tv, s_settings, LV_ANIM_OFF);
+    }
+}
+
+/* The picture turns with the device, but not under a finger, while recording or
+ * typing, or while a downloaded image (drawn for one way up) is showing. */
+static void update_turn(muse_mode_t mode)
+{
+    if (!muse_board->auto_turn || mode == MUSE_MODE_LISTENING || s_image_buf || muse_settings_ui_typing() ||
         (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED)) {
         return;
     }
-    bool flipped = muse_board->auto_flip();
-    if (flipped == shown) {
-        return;
-    }
-    shown = flipped;
-    lv_obj_t *const icons[] = { s_mic_icon, s_aux_icon };
-    for (size_t i = 0; i < 2; i++) {
-        if (icons[i]) {   /* the hidden flag is taken, by pairing and the answer layouts */
-            lv_obj_set_style_opa(icons[i], flipped ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
-        }
+    if (muse_board->auto_turn()) {
+        rebuild_ui();
+        ESP_LOGI(TAG, "turned: %dx%d", s_w, s_h);
     }
 }
 
@@ -1620,7 +1688,7 @@ static void frame_tick(lv_timer_t *timer)
     if (update_sleep()) {
         return;
     }
-    update_flip(mode);
+    update_turn(mode);
     update_chrome(now);
     if (muse_menu_tick(now)) {
         image_hide_locked();
@@ -1655,26 +1723,9 @@ static void frame_tick(lv_timer_t *timer)
 
 esp_err_t muse_ui_start(void)
 {
-    s_w = muse_board->width;
-    s_h = muse_board->height;
-    /* The full layout is drawn for a screen about 466 px tall; a shorter
-     * rectangle (the CGotchi's 296x240) gets the compact one. */
-    s_small = s_h < 200 || s_w < 200 || (!muse_board->round && s_h < 300);
-    s_tall = s_small && s_h >= s_w + 64;
-    /* Small screens keep room for the status line and button icons. A narrow
-     * one is as wide as Muse gets, in whole pixels. */
-    s_canvas_px = s_small ? s_h * 3 / 4 : MUSE_PX_W * 5;
-    if (s_canvas_px > s_w) {
-        s_canvas_px = s_w / MUSE_PX_W * MUSE_PX_W;
-    }
-    s_dy = (s_h - 466) / 2;
-    if (!s_small && muse_board->round && s_dy < 0) {
-        /* A shorter screen moves the labels out towards its edges, but a
-         * smaller circle's edges curve away from them. Keep them where they
-         * are and shrink Muse to whole pixels that fit between them. */
-        s_canvas_px = (MUSE_PX_W * 5 + 2 * s_dy) / MUSE_PX_W * MUSE_PX_W;
-        s_dy = 0;
-    }
+    size_layout();
+    s_image_w = s_w;
+    s_image_h = s_h;
 
     lv_display_t *disp = muse_board->display_start(&s_indev);
     if (!disp) {
@@ -1684,13 +1735,7 @@ esp_err_t muse_ui_start(void)
 
     s_image_mutex = xSemaphoreCreateMutex();
     muse_board->display_lock(-1);
-    build_screen();
-    if (s_settings) {
-        muse_settings_ui_build(s_settings);
-    } else {
-        muse_menu_build(lv_screen_active(), s_w, s_h);
-    }
-    build_overlays();
+    build_ui();
     lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
     s_ready = true;
     muse_board->display_unlock();
@@ -1729,20 +1774,26 @@ bool muse_ui_image_size(int *w, int *h)
     if (!s_ready || !heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) {
         return false;
     }
-    *w = s_w;
-    *h = s_h;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (!s_image_buf) {
+        s_image_w = s_w;
+        s_image_h = s_h;
+    }
+    *w = s_image_w;
+    *h = s_image_h;
+    xSemaphoreGive(s_image_mutex);
     return true;
 }
 
 bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
 {
-    if (!s_ready || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > s_w || y + h > s_h) {
+    if (!s_ready || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > s_image_w || y + h > s_image_h) {
         return false;
     }
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     if (!s_image_buf) {
         /* The first rectangle of an image: a black screen to draw onto. */
-        s_image_buf = heap_caps_calloc((size_t)s_w * s_h, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+        s_image_buf = heap_caps_calloc((size_t)s_image_w * s_image_h, sizeof(uint16_t), MALLOC_CAP_SPIRAM);
         if (!s_image_buf) {
             xSemaphoreGive(s_image_mutex);
             return false;
@@ -1752,7 +1803,7 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     }
     const uint8_t *src = (const uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
-        uint16_t *dst = s_image_buf + (size_t)(y + row) * s_w + x;
+        uint16_t *dst = s_image_buf + (size_t)(y + row) * s_image_w + x;
         for (int i = 0; i < w; i++, src += 2) {
             dst[i] = (uint16_t)(src[0] << 8 | src[1]);
         }
