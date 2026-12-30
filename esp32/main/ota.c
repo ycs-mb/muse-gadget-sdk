@@ -71,6 +71,11 @@ typedef struct {
     bool force;
     ota_status_cb cb;
     void *user;
+    bool exact;
+    char exact_version[sizeof(((esp_app_desc_t *)0)->version) + 1];
+    uint8_t exact_sha256[32];
+    bool (*accept)(const char *version, void *user);
+    bool (*may_restart)(void *user);
 } ota_ctx_t;
 
 // Parse a leading "[v]MAJOR.MINOR.PATCH" into three components. Non-numeric
@@ -312,19 +317,35 @@ static void ota_task(void *arg) {
     ESP_LOGI(TAG, "incoming version=%s", new_version);
 
     // An old release still carries a valid signature, so `force` must not bring
-    // back a flaw that a later one fixed. It only allows a reinstall.
-    if (version_compare(new_version, running) < 0) {
+    // back a flaw that a later one fixed. It only allows a reinstall. The one way
+    // back is the exact release that already ran well here.
+    if (ctx->exact) {
+        if (strcmp(new_version, ctx->exact_version) != 0
+            || memcmp(new_desc.app_elf_sha256, ctx->exact_sha256, sizeof(ctx->exact_sha256)) != 0) {
+            ESP_LOGW(TAG, "refusing %s: not the release asked for", new_version);
+            esp_https_ota_abort(handle);
+            emit(ctx, OTA_RESULT_FAILED, "not the release asked for", new_version, running);
+            goto done;
+        }
+    } else if (version_compare(new_version, running) < 0) {
         ESP_LOGW(TAG, "refusing downgrade: %s older than %s", new_version, running);
         esp_https_ota_abort(handle);
         emit(ctx, OTA_RESULT_SKIPPED, "image older than running version",
              new_version, running);
         goto done;
     }
-    if (!ctx->force && !version_is_newer(new_version, running)) {
+    if (!ctx->exact && !ctx->force && !version_is_newer(new_version, running)) {
         ESP_LOGW(TAG, "skipping: %s not newer than %s", new_version, running);
         esp_https_ota_abort(handle);
         emit(ctx, OTA_RESULT_SKIPPED, "image not newer than running version",
              new_version, running);
+        goto done;
+    }
+
+    if (ctx->accept && !ctx->accept(new_version, ctx->user)) {
+        ESP_LOGW(TAG, "skipping %s: not to be installed by itself", new_version);
+        esp_https_ota_abort(handle);
+        emit(ctx, OTA_RESULT_SKIPPED, "version held back", new_version, running);
         goto done;
     }
 
@@ -340,6 +361,9 @@ static void ota_task(void *arg) {
     emit(ctx, OTA_RESULT_APPLIED, "applied", new_version, running);
     // Let any status notification flush before the reboot tears down the link.
     vTaskDelay(pdMS_TO_TICKS(750));
+    while (ctx->may_restart && !ctx->may_restart(ctx->user)) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
     stack_monitor_record(NULL);
     esp_restart();
 
@@ -355,13 +379,23 @@ done:
 #endif
 }
 
-void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
+static void start(const char *url, bool force, const ota_policy_t *policy,
+                  ota_status_cb cb, void *user) {
     ota_ctx_t *ctx = url && *url ? calloc(1, sizeof(*ctx)) : NULL;
     if (ctx) {
         ctx->url = strdup(url);
         ctx->force = force;
         ctx->cb = cb;
         ctx->user = user;
+        if (policy) {
+            ctx->accept = policy->accept;
+            ctx->may_restart = policy->may_restart;
+            ctx->exact = policy->exact_version && policy->exact_sha256;
+            if (ctx->exact) {
+                snprintf(ctx->exact_version, sizeof(ctx->exact_version), "%s", policy->exact_version);
+                memcpy(ctx->exact_sha256, policy->exact_sha256, sizeof(ctx->exact_sha256));
+            }
+        }
     }
     if (!ctx || !ctx->url) {
         ESP_LOGE(TAG, "could not start OTA: %s",
@@ -404,7 +438,20 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     }
 }
 
+void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
+    start(url, force, NULL, cb, user);
+}
+
+void ota_start_policy(const char *url, const ota_policy_t *policy, ota_status_cb cb, void *user) {
+    start(url, false, policy, cb, user);
+}
+
 #else
+
+void ota_start_policy(const char *url, const ota_policy_t *policy, ota_status_cb cb, void *user) {
+    (void)policy;
+    ota_start(url, false, cb, user);
+}
 
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     (void)url;

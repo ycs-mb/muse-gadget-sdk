@@ -30,6 +30,7 @@
 #include "freertos/task.h"
 
 #include "app.h"
+#include "auto_update.h"
 #include "ble_server.h"
 #include "config_store.h"
 #include "identity.h"
@@ -43,6 +44,8 @@
 #include "muse_board.h"
 #include "muse_link.h"
 #include "muse_mem.h"
+#include "muse_ui.h"
+#include "muse_voice.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 
@@ -415,6 +418,44 @@ static void op_update_start(void) {
 }
 #endif
 
+// ---- Automatic update -----------------------------------------------------------
+
+#if CONFIG_HOMEHUB_OTA_AUTO
+#define AUTO_UNTOUCHED_S 60.0f
+
+static void auto_inputs(au_inputs_t *out)
+{
+    muse_mode_t mode = muse_state_mode(NULL);
+    muse_power_t power = muse_state_power();
+    // An update the user started counts as busy: one at a time.
+    bool updating = s_update == MUSE_UPDATE_RUNNING;
+    bool talking = mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING
+                   || mode == MUSE_MODE_SPEAKING || muse_state_recording_locked();
+    *out = (au_inputs_t){
+        // Not while setup is undone: no Muse then is no fault of the release.
+        .wifi = wifi_mgr_is_connected() && config_setup_complete(),
+        .muse = noise_ctrl_is_connected(),
+        .quiet = !talking,
+        .idle = !talking && !updating && mode != MUSE_MODE_BOOT && mode != MUSE_MODE_OFF
+                && (muse_state_asleep()
+                    || (!muse_ui_in_settings() && muse_state_idle_secs() >= AUTO_UNTOUCHED_S))
+                && !muse_voice_notes_waiting(),
+        .ble = muse_settings_ble_on(),
+        .usb = power.usb,
+        .battery_pct = power.battery_pct,
+    };
+}
+
+static void auto_status(auto_update_status_t status)
+{
+    s_update = status == AUTO_UPDATE_DOWNLOADING ? MUSE_UPDATE_RUNNING
+               : status == AUTO_UPDATE_INSTALLED ? MUSE_UPDATE_INSTALLED
+                                                 : MUSE_UPDATE_FAILED;
+}
+
+static const auto_update_ops_t s_auto_ops = { .inputs = auto_inputs, .status = auto_status };
+#endif
+
 static const muse_link_ops_t s_ops = {
     .wifi_status = op_wifi_status,
     .wifi_apply = op_wifi_apply,
@@ -687,6 +728,9 @@ void muse_glue_storage_ready(void) {
 
 void muse_glue_link_ready(void) {
     xEventGroupSetBits(s_ready, BIT_LINK);
+#if CONFIG_HOMEHUB_OTA_AUTO
+    auto_update_start(&s_auto_ops);
+#endif
 }
 
 void muse_glue_led_state(led_state_t state) {

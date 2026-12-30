@@ -15,6 +15,7 @@
  */
 
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -191,6 +192,50 @@ static void attempt(const char *version, bool force, ota_result_t expected) {
     assert(reboots == (expected == OTA_RESULT_APPLIED));
 }
 
+static int waits, asked;
+static bool accept_it(const char *version, void *user) {
+    assert(user == &callbacks);
+    asked++;
+    return strcmp(version, "1000.0.0") == 0;
+}
+static bool third_time(void *user) {
+    assert(user == &callbacks && reboots == 0);
+    return ++waits == 3;
+}
+
+static void policy_attempt(const char *version, const ota_policy_t *policy, ota_result_t expected) {
+    snprintf(incoming.version, sizeof(incoming.version), "%s", version);
+    downloads = aborts = reboots = callbacks = asked = waits = 0;
+    ota_start_policy("https://example.com/update.bin", policy, on_result, &callbacks);
+    TaskFunction_t task = pending_task;
+    pending_task = NULL;
+    task(pending_arg);
+    assert(callbacks == 1 && last_result == expected);
+    assert(downloads == (expected == OTA_RESULT_APPLIED));
+    assert(reboots == (expected == OTA_RESULT_APPLIED));
+}
+
+static void policy_tests(void) {
+    snprintf(running.version, sizeof(running.version), "999.2.0");
+    memset(incoming.app_elf_sha256, 7, sizeof(incoming.app_elf_sha256));
+    uint8_t sha[32];
+    memset(sha, 7, sizeof(sha));
+    // Exactly the release asked for, though it is older.
+    ota_policy_t back = { .exact_version = "999.1.0", .exact_sha256 = sha };
+    policy_attempt("999.1.0", &back, OTA_RESULT_APPLIED);
+    policy_attempt("999.0.9", &back, OTA_RESULT_FAILED);
+    policy_attempt("999.3.0", &back, OTA_RESULT_FAILED);
+    sha[31] = 8;   // same number, another build
+    policy_attempt("999.1.0", &back, OTA_RESULT_FAILED);
+
+    ota_policy_t ahead = { .accept = accept_it, .may_restart = third_time };
+    policy_attempt("1000.0.0", &ahead, OTA_RESULT_APPLIED);
+    assert(asked == 1 && waits == 3);
+    policy_attempt("1001.0.0", &ahead, OTA_RESULT_SKIPPED);
+    policy_attempt("999.1.0", &ahead, OTA_RESULT_SKIPPED);   // older: never asked
+    assert(asked == 0);
+}
+
 // Each failed connection must be followed by a fresh lookup, up to a limit.
 static void connect_attempt(esp_err_t error, int failures, int expected_starts,
                             ota_result_t expected) {
@@ -240,6 +285,8 @@ int main(void) {
     connect_attempt(ESP_FAIL, 1, 1, OTA_RESULT_FAILED);   // not a connection problem
     finish_result = ESP_FAIL;
     attempt("1000.0.0", false, OTA_RESULT_FAILED);
+    finish_result = ESP_OK;
+    policy_tests();
 #else
     // No network, task or flash fakes are linked in this configuration.
     // A dependency on any of those operations would fail the link.

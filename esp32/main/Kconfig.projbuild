@@ -87,6 +87,23 @@ menu "ESP32 Device SDK"
             Where the Update page in the on-device settings looks for a newer
             version. Empty leaves the page out.
 
+    config HOMEHUB_OTA_AUTO
+        bool "Install new releases by itself"
+        depends on HOMEHUB_OTA_ENABLED && MUSE_ENABLED
+        default n
+        help
+            Check the release URL every hour and install a newer release while
+            the device is idle and on USB or above 50% battery. A release that
+            has run well for a day is remembered; if a later one then boots
+            badly, that release is downloaded again.
+
+    config HOMEHUB_OTA_ROLLBACK_URL_PREFIX
+        string "Release image of one version (HTTPS URL up to the version)"
+        depends on HOMEHUB_OTA_AUTO
+        default ""
+        help
+            The version and then /gotchi2.bin are added to it.
+
     config HOMEHUB_SUPPORT_BUG_REPORT
         bool "Enable private support bug reporting"
         default n

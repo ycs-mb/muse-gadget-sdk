@@ -17,6 +17,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 typedef enum {
     OTA_RESULT_APPLIED,   // written + verified; device will reboot shortly
@@ -48,3 +49,21 @@ bool ota_is_enabled(void);
 // When disabled, synchronously reports SKIPPED without starting a download or
 // task; force cannot override this setting.
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
+
+// For automatic updates (CGOTCHI-18). Nothing a phone or the server sends
+// reaches this.
+typedef struct {
+    // Set both to install exactly this release, even an older one: the image's
+    // version and its app's ELF SHA-256 must match. Its signature is checked as
+    // for any update.
+    const char *exact_version;
+    const uint8_t *exact_sha256;
+    // Asked before downloading a newer version; false skips it. May be NULL.
+    bool (*accept)(const char *version, void *user);
+    // Once installed, the restart waits until this returns true. May be NULL.
+    bool (*may_restart)(void *user);
+} ota_policy_t;
+
+// ota_start() without `force`, under `policy`, which is copied. Callbacks get
+// `user`.
+void ota_start_policy(const char *url, const ota_policy_t *policy, ota_status_cb cb, void *user);

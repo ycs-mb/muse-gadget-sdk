@@ -29,6 +29,8 @@ esp_err_t muse_ui_start(void);
 
 /* From any task: the screen has gone dark for sleep (and not yet woken). */
 bool muse_ui_dark(void);
+/* From any task: the settings screen or the menu is showing. */
+bool muse_ui_in_settings(void);
 
 /* The functions below run in the LVGL task (or with the display lock held). */
 

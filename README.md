@@ -154,6 +154,12 @@ You can add another Wi-Fi network directly on the device under **Settings > Wi-F
 
 On a device already running a signed release build, **Settings > Update** installs the latest approved release. Releases are signed, and firmware refuses older versions even when a downgrade is forced. The saved device token persists across updates, so update images carry no token.
 
+A release build also updates itself. It checks every hour and installs a newer release when it is idle, has Wi-Fi, has phone-setup Bluetooth off, and is on a computer's USB port or above 50% battery. (V2 can't see a wall charger, so there the battery level decides.)
+
+A release that has run for 24 hours in all, in boots that reached Muse, becomes the **stable** one. If a newer release then crashes twice with less than 10 minutes of running between, or has Wi-Fi for 5 minutes in a boot that never reaches Muse, the device downloads the stable release again from GitHub and won't install the bad one by itself. This is the only downgrade allowed, and only to that exact signed image, so don't delete old releases. A failed download is retried hourly, three times in all.
+
+Limits: there is nothing to go back to until one release with this feature has been stable; a build that crashes before Wi-Fi is up can't download anything (the bootloader still reverts a new image that never reached Muse); and a hang that doesn't crash is not detected.
+
 A device must already be running a signed release build to accept signed updates. If you built your own firmware, update by rebuilding and flashing over USB, or set up your own signing key and release workflow.
 
 Release tags follow `999.1.0`, `999.2.0`, and so on. The signed `gotchi2` release workflow builds the firmware, waits for maintainer approval, signs it with a private key held as a GitHub secret, checks that no SDK token is embedded, and publishes to GitHub Releases. Pull requests never receive the signing key.

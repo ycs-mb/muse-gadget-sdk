@@ -18,6 +18,7 @@
 #include "muse_input.h"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1316,6 +1317,13 @@ static void apply_brightness(int pct)
     }
 }
 
+static atomic_bool s_in_settings;
+
+bool muse_ui_in_settings(void)
+{
+    return atomic_load(&s_in_settings) || muse_menu_is_open();
+}
+
 bool muse_ui_dark(void)
 {
     return s_dark;
@@ -1391,6 +1399,7 @@ static void update_chrome(float now)
         if (swipe != lv_obj_has_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE)) {
             lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, swipe);
         }
+        atomic_store(&s_in_settings, page);
         int shown = page * 2 + subpage;
         if (shown != s_shown_page) {
             for (int i = 0; i < 2; i++) {

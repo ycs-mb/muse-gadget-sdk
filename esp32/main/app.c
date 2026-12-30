@@ -37,6 +37,7 @@
 #include "esp_system.h"
 #include "esp_attr.h"
 #include "esp_ota_ops.h"
+#include "auto_update.h"
 #include "esp_partition.h"
 #include "esp_efuse.h"
 
@@ -2485,6 +2486,7 @@ void app_run(void) {
     }
 
     config_store_init();
+    auto_update_boot();
     wifi_known_init();
 
     identity_init();

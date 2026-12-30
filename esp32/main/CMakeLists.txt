@@ -25,6 +25,8 @@ set(GADGET_SRCS
     "stack_monitor.c"
     "bug_report.c"
     "ota.c"
+    "auto_update.c"
+    "auto_update_policy.c"
     "image_fetch.c"
     "../avatar/happy_anim.c"
     "pixel_font.c"

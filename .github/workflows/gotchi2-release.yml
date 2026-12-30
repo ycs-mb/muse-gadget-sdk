@@ -95,6 +95,8 @@ jobs:
                       'CONFIG_MUSE_CHEEKO_GOTCHI_V2=y' \
                       'CONFIG_HOMEHUB_OTA_ENABLED=y' \
                       "CONFIG_HOMEHUB_OTA_RELEASE_URL=\"https://github.com/$GITHUB_REPOSITORY/releases/latest/download/gotchi2.bin\"" \
+                      'CONFIG_HOMEHUB_OTA_AUTO=y' \
+                      "CONFIG_HOMEHUB_OTA_ROLLBACK_URL_PREFIX=\"https://github.com/$GITHUB_REPOSITORY/releases/download/gotchi2-v\"" \
                       'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' \
                       'CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y' \
                       '# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set'; do
