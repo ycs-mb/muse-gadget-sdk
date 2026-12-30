@@ -458,6 +458,10 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
     return true;
 }
 
+void led_status_hold_screen(bool hold) {
+    (void)hold;
+}
+
 void led_status_draw_done(void) {
     if (!s_ready) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);

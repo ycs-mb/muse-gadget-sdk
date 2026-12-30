@@ -113,6 +113,12 @@ typedef struct {
 
 static atomic_bool s_busy;
 
+// Ends the hold first: the next download takes its own once it isn't busy.
+static void release_screen(void) {
+    led_status_hold_screen(false);
+    atomic_store(&s_busy, false);
+}
+
 // Byte-addressable internal RAM. MALLOC_CAP_INTERNAL alone also counts
 // IRAM that only takes 32-bit accesses, which malloc() never hands out.
 #define BYTE_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
@@ -391,7 +397,7 @@ static void fetch_task(void *arg) {
     f->done(&result, f->user);
     free(f->url);
     free(f);
-    atomic_store(&s_busy, false);
+    release_screen();
     vTaskDelete(NULL);
 }
 
@@ -409,15 +415,19 @@ bool image_fetch_start(const char *url, int row, image_fetch_done_cb done,
         *message = "url must be http:// or https://";
         return false;
     }
-    if (row < MIN_ROW || row >= height) {
-        *code = "invalid_params";
-        *message = "row is off the screen";
-        return false;
-    }
     bool expected = false;
     if (!atomic_compare_exchange_strong(&s_busy, &expected, true)) {
         *code = "busy";
         *message = "another image is still downloading";
+        return false;
+    }
+    // Asked again, now that it can't change until the image is in.
+    led_status_hold_screen(true);
+    led_status_display_info(&width, &height);
+    if (row < MIN_ROW || row >= height) {
+        release_screen();
+        *code = "invalid_params";
+        *message = "row is off the screen";
         return false;
     }
 
@@ -428,7 +438,7 @@ bool image_fetch_start(const char *url, int row, image_fetch_done_cb done,
     if (internal_free() < need || block < stack
         || (https && block < FETCH_TLS_BLOCK)) {
         log_memory("image download refused");
-        atomic_store(&s_busy, false);
+        release_screen();
         *code = "out_of_memory";
         *message = https ? "not enough free memory for an HTTPS download; try http://"
                          : "not enough free memory for a download";
@@ -439,7 +449,7 @@ bool image_fetch_start(const char *url, int row, image_fetch_done_cb done,
     if (f) f->url = strdup(url);
     if (!f || !f->url) {
         free(f);
-        atomic_store(&s_busy, false);
+        release_screen();
         *code = "out_of_memory";
         *message = "failed to allocate";
         return false;
@@ -453,7 +463,7 @@ bool image_fetch_start(const char *url, int row, image_fetch_done_cb done,
     if (xTaskCreate(fetch_task, "image", stack, f, 4, NULL) != pdPASS) {
         free(f->url);
         free(f);
-        atomic_store(&s_busy, false);
+        release_screen();
         *code = "out_of_memory";
         *message = "failed to start the download task";
         return false;

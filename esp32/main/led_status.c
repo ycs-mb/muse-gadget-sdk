@@ -1164,6 +1164,14 @@ int led_status_display_bits(void) {
 void led_status_draw_done(void) {
 }
 
+void led_status_hold_screen(bool hold) {
+#if CONFIG_HOMEHUB_LED_BACKEND_MUSE && CONFIG_HOMEHUB_DISPLAY_COMMANDS
+    muse_ui_image_hold(hold);
+#else
+    (void)hold;
+#endif
+}
+
 #if CONFIG_HOMEHUB_DISPLAY
 // Draw w x h image pixels (RGB565, high byte first) at (x, y) with the status
 // on top. The first draw replaces the animation and title with a blank screen.

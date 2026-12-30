@@ -34,3 +34,10 @@ void muse_settings_ui_bench_next(void);   /* serial key o */
 
 /* True when a sub-page is open (the tileview must not steal horizontal swipes). */
 bool muse_settings_ui_in_subpage(void);
+
+/* True while the text entry page is open: a rebuild would lose the text. */
+bool muse_settings_ui_typing(void);
+
+/* Before the tile is deleted to be built again. With `reopen`, the next
+ * muse_settings_ui_build opens the page that's showing, scrolled as it is. */
+void muse_settings_ui_close(bool reopen);

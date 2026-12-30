@@ -203,6 +203,16 @@ void muse_settings_ui_bench_next(void)
 {
 }
 
+bool muse_settings_ui_typing(void)
+{
+    return false;
+}
+
+void muse_settings_ui_close(bool reopen)
+{
+    (void)reopen;
+}
+
 bool muse_settings_ui_in_subpage(void)
 {
     return false;
