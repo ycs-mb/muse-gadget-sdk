@@ -80,7 +80,8 @@ static volatile bool s_nap_now;   /* ">nap": asleep, as if on battery, nap witho
 static void post(muse_ptt_t type, bool wake)
 {
     muse_input_event_t ev = { .type = type, .wake = wake };
-    ESP_LOGI(TAG, "PTT %s%s", type == MUSE_PTT_DOWN ? "down" : type == MUSE_PTT_UP ? "up" : "lock",
+    ESP_LOGI(TAG, "PTT %s%s", type == MUSE_PTT_DOWN ? "down" : type == MUSE_PTT_UP ? "up"
+                             : type == MUSE_LOCK_CANCEL ? "cancel" : "lock",
              wake ? " (waking)" : "");
     xQueueSend(s_queue, &ev, 0);
 }
