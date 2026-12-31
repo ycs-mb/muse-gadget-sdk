@@ -123,7 +123,7 @@ static const char *TAG = "muse_chat_session";
  * server transcribes it. Set to 0 to stream to /api/voice/dictation instead.
  */
 #define VOICE_NOTE 1
-#define NOTE_MAX_BYTES (MIC_RATE * 2 * 20) /* 20 s of 16 kHz PCM; Muse stops at 15 */
+#define NOTE_MAX_BYTES (MIC_RATE * 2 * 32) /* 32 s of 16 kHz PCM; Muse stops at 30 (a locked recording) */
 #define NOTE_PART_BYTES (DICT_CHUNK_BYTES / 4 * 3)   /* staged PCM that base64s to one body chunk */
 
 #define MAX_MSGS 8
@@ -147,6 +147,8 @@ struct ev_t {
 static QueueHandle_t s_cmds, s_events;
 static StreamBufferHandle_t s_in, s_out;
 static std::atomic<uint32_t> s_gen{0};
+static uint32_t s_begun_gen;                   /* voice task: the last voice turn begun */
+static std::atomic<uint32_t> s_uploaded_gen{0};   /* the turn whose note all went up, 0 none (or refused) */
 static std::atomic<bool> s_resting{false};
 
 /* ---- Connection ---- */
@@ -1154,7 +1156,15 @@ static bool record_note(void)
         turn_fail("DIDN'T CATCH THAT");   /* resets the half-sent request */
         return true;
     }
+    /* Marked before the last chunk goes, then checked for a cancel: whichever
+     * comes first, muse_hatch_turn_uploaded() never misses a note that went. */
+    s_uploaded_gen = s_turn.gen;
+    if (s_turn.gen != s_gen.load()) {
+        s_uploaded_gen = 0;
+        return true;   /* cancelled: CMD_CANCEL resets the half-sent request */
+    }
     if (!send_note_part(true)) {
+        s_uploaded_gen = 0;
         return false;
     }
     ESP_LOGI(TAG, "voice note: %.2fs, %u byte request", secs, (unsigned)s_turn.body_sent);
@@ -1778,7 +1788,8 @@ static bool stream_end(stream_t *s, bool ok)
         close_stream(s);
         s_turn.chat_id = 0;
         if (!ok) {
-            turn_fail("MUSE DIDN'T TAKE IT");
+            /* Reset with the whole note up isn't a refusal: only the reply is lost. */
+            turn_fail(s_turn.gen && s_uploaded_gen == s_turn.gen ? "NO REPLY FROM MUSE" : "MUSE DIDN'T TAKE IT");
         }
         break;
     case K_TTS:
@@ -1808,6 +1819,10 @@ static bool on_http_error(stream_t *s, const ApplicationResponseView &resp)
             start_tts();
         }
         return true;
+    }
+    if (s->kind == K_CHAT) {
+        uint32_t gen = s_turn.gen;
+        s_uploaded_gen.compare_exchange_strong(gen, 0);   /* refused: it can go again */
     }
     return stream_end(s, false);
 }
@@ -2088,7 +2103,7 @@ extern "C" bool muse_hatch_ready(void)
 
 extern "C" void muse_hatch_turn_begin(void)
 {
-    uint32_t gen = ++s_gen;
+    uint32_t gen = s_begun_gen = ++s_gen;
     xStreamBufferReset(s_in);
     drain_out();
     post(CMD_BEGIN, gen);
@@ -2119,6 +2134,11 @@ extern "C" void muse_hatch_turn_cancel(void)
     ++s_gen;
     post(CMD_CANCEL, gen);
     drain_out();
+}
+
+extern "C" bool muse_hatch_turn_uploaded(void)
+{
+    return s_begun_gen && s_uploaded_gen.load() == s_begun_gen;
 }
 
 extern "C" void muse_hatch_set_resting(bool resting)

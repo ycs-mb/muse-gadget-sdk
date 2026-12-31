@@ -82,6 +82,12 @@ void muse_hatch_turn_audio(const int16_t *pcm, size_t frames);
 void muse_hatch_turn_end(void);
 /* Abandons the turn (tap, or barge-in during the reply). */
 void muse_hatch_turn_cancel(void);
+/*
+ * Whether the last turn begun (cancelled since, or not) got its whole note up,
+ * and the VM hasn't refused it: it may well have the note, ack or no ack, so
+ * sending it again could post it twice (CONFIG_MUSE_HATCH only).
+ */
+bool muse_hatch_turn_uploaded(void);
 
 typedef enum {
     MUSE_HATCH_EV_NONE,

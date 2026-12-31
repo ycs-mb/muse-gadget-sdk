@@ -19,49 +19,16 @@ Compiles the real muse_voice.c against the UI simulator's ESP-IDF shims and
 runs its loop on scripted touch events, one 20 ms chunk of audio at a time.
 """
 
-import os
-import shlex
-import shutil
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-MUSE = ROOT / "components" / "muse"
-SIM = ROOT / "simulator"
+from muse_voice_build import VoiceHarnessTest
 
 SENT = "begun=1 sent=1 cancelled=0 locked=0 kept=0 idle=1"
 DISCARDED = "begun=1 sent=0 cancelled=1 locked=0 kept=0 idle=1"
 NOTHING = "begun=0 sent=0 cancelled=0 locked=0 kept=0 idle=0"
 
 
-class VoiceCancelTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cc = shlex.split(os.environ.get("CC", "cc"))
-        if not cc or shutil.which(cc[0]) is None:
-            raise unittest.SkipTest("C compiler not available")
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.binary = Path(cls.tmp.name) / "muse_voice_harness"
-        includes = [ROOT / "tests" / "voice_fakes", SIM / "compat", SIM / "src", MUSE]
-        proc = subprocess.run(
-            [*cc, "-std=gnu11", "-D_GNU_SOURCE", *(f"-I{d}" for d in includes),
-             str(ROOT / "tests" / "muse_voice_harness.c"), str(MUSE / "muse_state.c"),
-             str(SIM / "src" / "sim_platform.c"), "-o", str(cls.binary), "-lm", "-lpthread"],
-            text=True, capture_output=True)
-        if proc.returncode:
-            raise AssertionError(proc.stdout + proc.stderr)
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.tmp.cleanup()
-
-    def play(self, *events: str) -> str:
-        proc = subprocess.run([str(self.binary), *events], text=True, capture_output=True, check=True,
-                              timeout=20)
-        return proc.stdout.strip()
-
+class VoiceCancelTest(VoiceHarnessTest):
     def test_cancel_discards(self) -> None:
         self.assertEqual(self.play("lock@20", "cancel@100"), DISCARDED)
         self.assertEqual(self.play("lock@20", "cancel@22"), DISCARDED)   # before it's long enough to send
