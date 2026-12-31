@@ -51,7 +51,12 @@ static const char *TAG = "muse_voice";
 #define REST_BACKSTOP_MS 60000
 
 #if CONFIG_MUSE_HATCH
-/* A note recorded while Hatch is out of reach is saved in PSRAM, and goes once it's back. */
+/*
+ * A note recorded while Hatch is out of reach is saved in PSRAM, and goes once
+ * it's back. One that didn't all go up, or that Hatch refused, goes again; one
+ * that went up whole never does, even if nothing more is heard of it, or it
+ * could be posted twice (muse_hatch_turn_uploaded).
+ */
 #define HOLD_NOTES 1
 #else
 #define HOLD_NOTES 0   /* no PSRAM: a press needs Hatch */
@@ -377,9 +382,9 @@ static void go_idle(const char *caption);
 
 /*
  * Plays Hatch's reply as it arrives, with its text as the caption. Returns
- * true if interrupted by a new press. *delivered: the VM has the note.
+ * true if interrupted by a new press.
  */
-static bool hatch_reply(bool *delivered)
+static bool hatch_reply(void)
 {
     muse_state_set_mode(MUSE_MODE_THINKING);
     muse_state_set_caption("SENDING VOICE NOTE");   /* until there's a transcript or reply */
@@ -390,7 +395,6 @@ static bool hatch_reply(bool *delivered)
     bool done = false, speaking = false, replied = false;
     size_t played = 0;
     int64_t t0 = esp_timer_get_time();
-    *delivered = false;
     for (;;) {
         muse_hatch_ev_t ev;
         while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
@@ -400,11 +404,8 @@ static bool hatch_reply(bool *delivered)
                     muse_state_set_caption("\"%s\"", text);
                 }
                 break;
-            case MUSE_HATCH_EV_SENT:
-                *delivered = true;
-                break;
             case MUSE_HATCH_EV_REPLY:
-                replied = *delivered = true;
+                replied = true;
                 /* Once speech starts, the caption follows it. The event only
                  * has room for the page's start; the page itself comes below. */
                 if (!speaking && !muse_hatch_turn_caption(played, page, sizeof(page))) {
@@ -412,7 +413,7 @@ static bool hatch_reply(bool *delivered)
                 }
                 break;
             case MUSE_HATCH_EV_DONE:
-                done = *delivered = true;
+                done = true;
                 break;
             case MUSE_HATCH_EV_ERROR:
                 ESP_LOGW(TAG, "muse: %s", text);
@@ -632,8 +633,8 @@ static feed_t feed_rest(const int16_t *pcm, size_t frames, size_t *sent, bool yi
     return FED;
 }
 
-/* Asleep: waits for the VM to have the note just sent. */
-static bool wait_delivered(void)
+/* Asleep: waits to hear that the VM has the note just sent, or won't. */
+static void wait_delivered(void)
 {
     char text[96];
     int64_t give_up = esp_timer_get_time() + ACK_WAIT_US;
@@ -641,24 +642,23 @@ static bool wait_delivered(void)
         muse_hatch_ev_t ev;
         while ((ev = muse_hatch_turn_event(text, sizeof(text))) != MUSE_HATCH_EV_NONE) {
             if (ev == MUSE_HATCH_EV_SENT || ev == MUSE_HATCH_EV_REPLY || ev == MUSE_HATCH_EV_DONE) {
-                return true;
+                return;
             }
             if (ev == MUSE_HATCH_EV_ERROR) {
                 ESP_LOGW(TAG, "muse: %s", text);
-                return false;
+                return;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     ESP_LOGW(TAG, "no word that the note arrived");
-    return false;
 }
 
 /*
  * Sends the oldest saved note. Awake, it's a turn like any other, reply and
  * all; asleep (quiet), it's done once the VM has the note, and the reply
  * waits in the app. A press while it goes up comes first, and the note stays
- * saved. Returns true if a press interrupted the reply.
+ * saved. Returns true if a press interrupted the reply, or the wait for it.
  */
 static bool send_held(bool quiet)
 {
@@ -673,11 +673,11 @@ static bool send_held(bool quiet)
     muse_hatch_turn_begin();
     size_t sent = 0;
     feed_t fed = feed_rest(h->pcm, h->frames, &sent, true);
-    bool delivered = false, interrupted = false;
+    bool interrupted = false;
     if (fed == FED && quiet) {
-        delivered = wait_delivered();
+        wait_delivered();
     } else if (fed == FED) {
-        interrupted = hatch_reply(&delivered);
+        interrupted = hatch_reply();
     }
     if (fed != FED || quiet) {
         muse_hatch_turn_cancel();   /* asleep, the reply is left for the app */
@@ -689,7 +689,7 @@ static bool send_held(bool quiet)
         return false;
     }
     const char *caption;
-    if (delivered || interrupted) {
+    if (muse_hatch_turn_uploaded()) {
         drop_oldest();
         s_next_send_us = 0;   /* the next one right away */
         s_send_backoff_us = RETRY_MIN_US;
@@ -697,6 +697,8 @@ static bool send_held(bool quiet)
             muse_state_set_caption("SAVED NOTE SENT");
         }
         return interrupted;
+    } else if (interrupted) {
+        return true;   /* cut off going up: it goes again, right after the new one */
     } else if (++h->tries >= HELD_TRIES) {
         ESP_LOGW(TAG, "giving up on a saved note after %d tries", h->tries);
         drop_oldest();
@@ -744,11 +746,9 @@ static bool held_due(void)
  */
 static bool finish_note(void)
 {
-    bool delivered;
 #if HOLD_NOTES
     if (s_rec) {
         bool fed = false, interrupted = false;
-        delivered = false;
         if (s_live && s_sent == s_rec_n) {
             muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
             fed = true;
@@ -764,19 +764,19 @@ static bool finish_note(void)
             }
         }
         if (fed) {
-            interrupted = hatch_reply(&delivered);
+            interrupted = hatch_reply();
         }
-        if (delivered || interrupted) {
+        if (fed && muse_hatch_turn_uploaded()) {
             drop_rec();
         } else {
-            hold_rec(s_tried);
+            hold_rec(s_tried && !interrupted);   /* cut off by a press: it goes right after the new one */
         }
         return interrupted;
     }
 #endif
     muse_hatch_turn_end();   /* before the chirp, which takes ~90 ms */
     muse_audio_chirp(0);
-    return hatch_reply(&delivered);
+    return hatch_reply();
 }
 
 /*

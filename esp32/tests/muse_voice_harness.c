@@ -15,22 +15,53 @@
  */
 
 /* Runs muse_voice.c's own loop on scripted touch events, for
- * test_muse_voice_cancel.py. Each argument is EVENT@CHUNK: what the input task
- * posts once that many 20 ms chunks have been read. Prints what reached Hatch. */
+ * test_muse_voice_cancel.py and test_muse_voice_resend.py. An EVENT@CHUNK
+ * argument is what the input task posts once that many 20 ms chunks have gone by
+ * ("sleep" puts Muse to sleep instead); any other argument is how Hatch takes the
+ * next note (outcome_t), and the ones after those are answered. Prints what
+ * reached Hatch. */
 #include <setjmp.h>
+
+/* Time goes by in chunks, as fast as the loop runs. */
+#include "esp_timer.h"
+#include "freertos/task.h"
+static int64_t script_time_us(void);
+static void script_delay(int ms);
+#define esp_timer_get_time script_time_us
+#undef vTaskDelay
+#define vTaskDelay(ticks) script_delay((int)(ticks))
 
 #include "../components/muse/muse_voice.c"
 
-#define RUN_CHUNKS 2000   /* 40 s */
+#define RUN_CHUNKS 6000   /* 2 minutes */
+#define CHUNK_MS 20
+
+typedef enum {
+    ANSWERED,   /* taken, with a reply */
+    LOST,       /* all of it went up, then the turn failed before Hatch said it has the note */
+    QUIET,      /* all of it went up, and nothing more is heard */
+    FAILED,     /* the turn failed with the note not all up, or refused */
+    STUCK,      /* still going up, however long */
+} outcome_t;
+static const char *const OUTCOMES[] = { "answered", "lost", "quiet", "failed", "stuck" };
 
 static struct { muse_ptt_t type; int at; } s_script[8];
-static int s_events_n, s_chunk_n, s_begun, s_ended, s_cancelled, s_answered;
+static outcome_t s_outcomes[16], s_outcome;
+static int s_events_n, s_chunk_n, s_begun, s_ended, s_cancelled, s_answered, s_sleep_at;
+static bool s_up;
 static jmp_buf s_over;
 
-esp_err_t muse_audio_read(int16_t *mono, size_t frames)
+static int64_t script_time_us(void)
 {
-    memset(mono, 0, frames * sizeof(*mono));
+    return (int64_t)s_chunk_n * CHUNK_MS * 1000;
+}
+
+static void script_tick(void)
+{
     s_chunk_n++;
+    if (s_chunk_n == s_sleep_at) {
+        muse_state_set_asleep(true);
+    }
     for (int i = 0; i < s_events_n; i++) {
         if (s_script[i].at == s_chunk_n) {
             muse_input_event_t ev = { .type = s_script[i].type };
@@ -40,22 +71,40 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
     if (s_chunk_n == RUN_CHUNKS) {
         longjmp(s_over, 1);
     }
+}
+
+static void script_delay(int ms)
+{
+    for (; ms > 0; ms -= CHUNK_MS) {
+        script_tick();
+    }
+}
+
+esp_err_t muse_audio_read(int16_t *mono, size_t frames)
+{
+    memset(mono, 0, frames * sizeof(*mono));
+    script_tick();
     return ESP_OK;
 }
 
-void muse_hatch_turn_begin(void) { s_begun++; }
-void muse_hatch_turn_end(void) { s_ended++; }
+void muse_hatch_turn_begin(void) { s_begun++; s_up = false; }
+void muse_hatch_turn_end(void)
+{
+    s_outcome = s_outcomes[s_ended++];
+    s_up = s_outcome == ANSWERED || s_outcome == LOST || s_outcome == QUIET;
+}
+bool muse_hatch_turn_uploaded(void) { return s_up; }
 void muse_hatch_turn_cancel(void) { s_cancelled++; }
 size_t muse_hatch_turn_audio_wait(const int16_t *p, size_t n, int ms) { (void)p; (void)ms; return n; }
 muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 {
     (void)cap;
     text[0] = '\0';
-    if (s_answered == s_ended) {
+    if (s_answered == s_ended || s_outcome == QUIET || s_outcome == STUCK) {
         return MUSE_HATCH_EV_NONE;
     }
     s_answered = s_ended;
-    return MUSE_HATCH_EV_DONE;
+    return s_outcome == ANSWERED ? MUSE_HATCH_EV_DONE : MUSE_HATCH_EV_ERROR;
 }
 void muse_hatch_status(muse_hatch_status_t *out) { *out = (muse_hatch_status_t){ .state = MUSE_HATCH_REACHABLE }; }
 bool muse_hatch_ready(void) { return true; }
@@ -63,7 +112,7 @@ bool muse_wifi_connected(void) { return true; }
 
 /* Not part of what's tested. */
 void muse_hatch_turn_audio(const int16_t *p, size_t n) { (void)p; (void)n; }
-size_t muse_hatch_turn_read(int16_t *p, size_t n, int ms) { (void)p; (void)n; (void)ms; return 0; }
+size_t muse_hatch_turn_read(int16_t *p, size_t n, int ms) { (void)p; (void)n; script_delay(ms); return 0; }
 bool muse_hatch_turn_caption(size_t n, char *out, size_t cap) { (void)n; (void)out; (void)cap; return false; }
 size_t muse_hatch_mp3_selftest(int16_t **pcm) { (void)pcm; return 0; }
 void muse_hatch_set_resting(bool on) { (void)on; }
@@ -86,9 +135,21 @@ int main(int argc, char **argv)
     static const char *const names[] = {
         [MUSE_PTT_DOWN] = "down", [MUSE_PTT_UP] = "up", [MUSE_LOCK_TOGGLE] = "lock", [MUSE_LOCK_CANCEL] = "cancel",
     };
+    int outcomes_n = 0;
     for (int i = 1; i < argc; i++) {
         char *at = strchr(argv[i], '@');
+        if (!at) {
+            for (size_t o = 0; o < sizeof(OUTCOMES) / sizeof(OUTCOMES[0]); o++) {
+                if (!strcmp(argv[i], OUTCOMES[o])) {
+                    s_outcomes[outcomes_n++] = (outcome_t)o;
+                }
+            }
+            continue;
+        }
         *at = '\0';
+        if (!strcmp(argv[i], "sleep")) {
+            s_sleep_at = atoi(at + 1);
+        }
         for (size_t t = 0; t < sizeof(names) / sizeof(names[0]); t++) {
             if (!strcmp(argv[i], names[t])) {
                 s_script[s_events_n].type = (muse_ptt_t)t;
