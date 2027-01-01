@@ -26,6 +26,7 @@
 #include "muse_ble.h"
 #include "muse_chat.h"
 #include "muse_input.h"
+#include "muse_notes.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
@@ -52,6 +53,9 @@ static void on_setting(muse_setting_t what)
         break;
     case MUSE_SETTING_HATCH:
         muse_hatch_config_changed();
+        break;
+    case MUSE_SETTING_NOTES:
+        muse_notes_retry();
         break;
     default:
         break;   /* brightness, sleep and the speaker are polled where they're used */
@@ -86,6 +90,10 @@ void muse_app_run(const muse_board_t *board)
     }
 
     muse_hatch_start();
+    esp_err_t err = muse_notes_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "dictaphone unavailable (%s)", esp_err_to_name(err));
+    }
     /* Home Link owns the radios; these just hand it the saved settings. */
     muse_wifi_apply();
     muse_ble_apply();

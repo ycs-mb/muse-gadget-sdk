@@ -17,7 +17,9 @@
 # sits at 0x10000 and the app slots are dual-OTA with rollback. Link plus the
 # UI, audio and Hatch client needs more than 2 MB per slot, and NVS also
 # holds Muse settings and BLE bonds, so both are larger. prod_data/prod_bak
-# follow the app slots; these boards have no factory product parameters.
+# follow the app slots; these boards have no factory product parameters. notes
+# holds the CGotchi's dictaphone notes: a device updated over the air keeps its
+# old table, so muse_notes.c has the same place and size.
 nvs,       data, nvs,     0x11000,  0xC000,
 otadata,   data, ota,     0x1D000,  0x2000,
 phy_init,  data, phy,     0x1F000,  0x1000,
@@ -25,3 +27,4 @@ ota_0,     app,  ota_0,   0x20000,  4M,
 ota_1,     app,  ota_1,   0x420000, 4M,
 prod_data, data, 0x40,    0x820000, 0x1000,
 prod_bak,  data, 0x41,    0x821000, 0x1000,
+notes,     data, 0x42,    0x830000, 4M,

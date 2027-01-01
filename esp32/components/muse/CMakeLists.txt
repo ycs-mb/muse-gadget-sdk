@@ -49,6 +49,9 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "muse_chat_link.c")   # text replies over Link's session
     endif()
     list(APPEND srcs "muse_chat_text.c")
+    if(CONFIG_MUSE_DICTAPHONE)
+        list(APPEND srcs "muse_notes.c" "muse_note_store.c" "muse_ogg.c" "muse_notes_ui.c" "muse_modes_ui.c")
+    endif()
     # Your own character (tools/muse/AVATAR_RECIPE.md) stands in for the default
     # avatar when avatar/muse_pixel.c exists here; this avatar/ is gitignored. The
     # default is in avatar/ at the top of the project.
@@ -79,7 +82,7 @@ if(CONFIG_MUSE_ENABLED)
     elseif(CONFIG_MUSE_BOARD_M5STACK_STICKC_PLUS2)
         list(APPEND srcs "boards/board_m5stack_stickc_plus2.c")
     elseif(CONFIG_MUSE_BOARD_CHEEKO_GOTCHI)
-        list(APPEND srcs "boards/board_cheeko_gotchi.c")
+        list(APPEND srcs "boards/board_cheeko_gotchi.c" "muse_reply_ui.c" "muse_volume_ui.c")
     endif()
 elseif(CONFIG_HOMEHUB_VOICE)
     # The Voice PE board uses just the Hatch voice session; the project's main/
@@ -93,7 +96,7 @@ set(muse_priv_requires
     bt esp-tls mbedtls esp_app_format esp_http_client
     noise_core minimp3
     esp_lcd esp_adc esp_driver_i2s esp_driver_ledc esp_driver_spi esp_driver_uart esp_wifi
-    esp_driver_pcnt)
+    esp_driver_pcnt esp_partition spi_flash esp_netif)
 list(APPEND muse_priv_requires camera)
 
 idf_component_register(

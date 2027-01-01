@@ -33,6 +33,9 @@
 #define MUSE_HOST_MAX 63
 #define MUSE_VM_MAX 63
 #define MUSE_TOKEN_MAX 1023
+#define MUSE_NOTE_URL_MAX 127
+#define MUSE_NOTE_TOKEN_MAX 127
+#define MUSE_NOTE_CERT_MAX 1535   /* base64, an RSA 2048 certificate fits */
 
 #define MUSE_MIC_GAIN_MAX 36      /* dB; ES7210 PGA, applied in 3 dB steps */
 
@@ -45,6 +48,8 @@ typedef enum {
     MUSE_SETTING_WIFI,          /* on/off or credentials */
     MUSE_SETTING_BLE,
     MUSE_SETTING_HATCH,
+    MUSE_SETTING_DICTAPHONE,
+    MUSE_SETTING_NOTES,         /* where dictaphone notes go */
 } muse_setting_t;
 
 typedef void (*muse_setting_cb_t)(muse_setting_t what);
@@ -84,3 +89,22 @@ void muse_settings_set_hatch_host(const char *host);
 void muse_settings_set_hatch_vm(const char *vm);
 /* append=true adds to the stored token (for chunked BLE writes). */
 esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
+
+/* Dictaphone mode: presses record notes for the receiver. Off: they ask Muse. */
+bool muse_settings_dictaphone(void);
+void muse_settings_set_dictaphone(bool on);
+/* The receiver (DICTAPHONE.md). All three are needed; the certificate is the base64 inside its PEM. */
+bool muse_settings_notes_set_up(void);
+void muse_settings_note_url(char out[MUSE_NOTE_URL_MAX + 1]);
+/* All three as they belong together. */
+void muse_settings_note_receiver(char url[MUSE_NOTE_URL_MAX + 1], char token[MUSE_NOTE_TOKEN_MAX + 1],
+                                 char cert[MUSE_NOTE_CERT_MAX + 1]);
+/*
+ * A new token and certificate wait in RAM for the URL, which saves all three at once and puts them
+ * into use; one not given keeps its value. So a change cut short leaves the receiver as it was.
+ */
+esp_err_t muse_settings_set_note_token(const char *token);
+esp_err_t muse_settings_set_note_cert(const char *base64, bool append);
+/* https:// only. Empty: forgets all three. ESP_ERR_INVALID_STATE: the token or certificate is missing.
+ * Another error is from saving, and nothing has changed. */
+esp_err_t muse_settings_set_note_url(const char *url);

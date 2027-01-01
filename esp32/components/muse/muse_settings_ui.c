@@ -110,7 +110,7 @@ static int64_t s_link_reset_armed_us;
 static lv_obj_t *s_ble_sw, *s_ble_status;
 
 /* Sound page. */
-static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_bright_val, *s_bright_sl, *s_mic_bar, *s_mic_val;
+static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_level, *s_gain_val, *s_gain_sl, *s_bright_val, *s_bright_sl, *s_mic_bar, *s_mic_val;
 
 /* Sleep page. */
 static const int SLEEP_CHOICES[] = { 0, 30, 60, 120, 300, 600 };
@@ -317,6 +317,30 @@ static lv_obj_t *button(lv_obj_t *list, const char *text, uint32_t color, lv_eve
     }
     return b;
 }
+
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+/* Label + value on one line, and a bar below that only shows the value (0..100). */
+static lv_obj_t *level(lv_obj_t *list, const char *text, lv_obj_t **value_out)
+{
+    lv_obj_t *c = lv_obj_create(list);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, lv_pct(100), 48);
+    lv_obj_set_style_pad_hor(c, 8, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+
+    label(c, &lv_font_montserrat_20, COLOR_TEXT, text);
+    *value_out = label(c, &lv_font_montserrat_20, COLOR_ACCENT, "");
+    lv_obj_align(*value_out, LV_ALIGN_TOP_RIGHT, 0, 0);
+
+    lv_obj_t *bar = lv_bar_create(c);
+    lv_obj_set_size(bar, lv_pct(100), 10);
+    lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 32);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(0x2a2345), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(COLOR_ACCENT), LV_PART_INDICATOR);
+    return bar;
+}
+#endif
 
 /* Label + value on one line, slider below. */
 static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int value, lv_obj_t **value_out,
@@ -1029,9 +1053,10 @@ static void on_speaker_sw(lv_event_t *e)
     muse_settings_set_speaker_on(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+#ifndef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
 static void on_volume(lv_event_t *e)
 {
-    int v = lv_slider_get_value(s_vol_sl);
+    int v = lv_slider_get_value(s_vol_level);
     set_val(s_vol_val, "%d%%", v);
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
         muse_settings_set_volume(v);
@@ -1040,6 +1065,7 @@ static void on_volume(lv_event_t *e)
         muse_audio_set_volume(v);
     }
 }
+#endif
 
 static void on_gain(lv_event_t *e)
 {
@@ -1067,8 +1093,15 @@ static void build_sound_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_sound = page(tile, "SOUND", true, &list);
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    /* CGOTCHI-20: its keys set the volume, and the screen only shows it. */
+    s_spk_sw = switch_row(list, "Listen reply", muse_settings_speaker_on(), on_speaker_sw);
+    note(list, "Off: Muse's replies are shown, not spoken. Beeps are off too.");
+    s_vol_level = level(list, "Volume", &s_vol_val);
+#else
     s_spk_sw = switch_row(list, "Speaker", muse_settings_speaker_on(), on_speaker_sw);
-    s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
+    s_vol_level = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
+#endif
     s_gain_sl = slider(list, "Mic gain", 0, MUSE_MIC_GAIN_MAX / 3, muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
 
     lv_obj_t *meter = lv_obj_create(list);
@@ -1100,6 +1133,10 @@ static void tick_sound(void)
     if (on != lv_obj_has_state(s_spk_sw, LV_STATE_CHECKED)) {
         lv_obj_set_state(s_spk_sw, LV_STATE_CHECKED, on);
     }
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    lv_bar_set_value(s_vol_level, muse_settings_volume(), LV_ANIM_OFF);
+    set_val(s_vol_val, "%d%%", muse_settings_volume());
+#endif
     float db = muse_voice_monitor_db();
     int v = (int)(db + 70.0f);
     v = v < 0 ? 0 : (v > 60 ? 60 : v);

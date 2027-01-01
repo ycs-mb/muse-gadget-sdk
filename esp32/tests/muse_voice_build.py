@@ -29,6 +29,8 @@ SIM = ROOT / "simulator"
 
 
 class VoiceHarnessTest(unittest.TestCase):
+    FLAGS: tuple[str, ...] = ()
+
     @classmethod
     def setUpClass(cls) -> None:
         cc = shlex.split(os.environ.get("CC", "cc"))
@@ -38,7 +40,7 @@ class VoiceHarnessTest(unittest.TestCase):
         cls.binary = Path(cls.tmp.name) / "muse_voice_harness"
         includes = [ROOT / "tests" / "voice_fakes", SIM / "compat", SIM / "src", MUSE]
         proc = subprocess.run(
-            [*cc, "-std=gnu11", "-D_GNU_SOURCE", *(f"-I{d}" for d in includes),
+            [*cc, "-std=gnu11", "-D_GNU_SOURCE", *cls.FLAGS, *(f"-I{d}" for d in includes),
              str(ROOT / "tests" / "muse_voice_harness.c"), str(MUSE / "muse_state.c"),
              str(SIM / "src" / "sim_platform.c"), "-o", str(cls.binary), "-lm", "-lpthread"],
             text=True, capture_output=True)

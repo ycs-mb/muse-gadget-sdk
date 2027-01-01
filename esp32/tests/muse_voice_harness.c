@@ -19,7 +19,8 @@
  * argument is what the input task posts once that many 20 ms chunks have gone by
  * ("sleep" puts Muse to sleep instead); any other argument is how Hatch takes the
  * next note (outcome_t), and the ones after those are answered. Prints what
- * reached Hatch. */
+ * reached Hatch. Built with CONFIG_MUSE_DICTAPHONE, "dictate" is that mode, and
+ * it prints what became of the notes instead. */
 #include <setjmp.h>
 
 /* Time goes by in chunks, as fast as the loop runs. */
@@ -33,7 +34,11 @@ static void script_delay(int ms);
 
 #include "../components/muse/muse_voice.c"
 
+#if CONFIG_MUSE_DICTAPHONE
+#define RUN_CHUNKS 18000  /* 6 minutes */
+#else
 #define RUN_CHUNKS 6000   /* 2 minutes */
+#endif
 #define CHUNK_MS 20
 
 typedef enum {
@@ -47,7 +52,7 @@ static const char *const OUTCOMES[] = { "answered", "lost", "quiet", "failed", "
 
 static struct { muse_ptt_t type; int at; } s_script[8];
 static outcome_t s_outcomes[16], s_outcome;
-static int s_events_n, s_chunk_n, s_begun, s_ended, s_cancelled, s_answered, s_sleep_at;
+static int s_events_n, s_chunk_n, s_begun, s_ended, s_cancelled, s_answered, s_sleep_at, s_deaf_at;
 static bool s_up;
 static jmp_buf s_over;
 
@@ -84,7 +89,7 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
 {
     memset(mono, 0, frames * sizeof(*mono));
     script_tick();
-    return ESP_OK;
+    return s_chunk_n == s_deaf_at ? ESP_FAIL : ESP_OK;
 }
 
 void muse_hatch_turn_begin(void) { s_begun++; s_up = false; }
@@ -130,6 +135,34 @@ int muse_settings_volume(void) { return 0; }
 int muse_settings_mic_gain(void) { return 0; }
 void muse_text_to_ascii(char *s, size_t cap) { (void)s; (void)cap; }
 
+#if CONFIG_MUSE_DICTAPHONE
+static bool s_dictaphone, s_storage = true, s_recording;
+static size_t s_note_frames;
+static int s_kept, s_dropped;
+static char s_caption[MUSE_CAPTION_MAX];
+
+bool muse_settings_dictaphone(void) { return s_dictaphone; }
+bool muse_notes_sending(void) { return false; }
+bool muse_notes_begin(void)
+{
+    s_note_frames = 0;
+    return s_recording = s_storage;
+}
+void muse_notes_audio(const int16_t *pcm, size_t frames)
+{
+    (void)pcm;
+    s_note_frames += s_recording ? frames : 0;
+    uint32_t v = UINT32_MAX;
+    muse_state_caption(s_caption, sizeof(s_caption), &v);   /* the last one while recording */
+}
+muse_notes_saved_t muse_notes_end(bool keep, bool whole)
+{
+    s_recording = false;
+    *(keep ? &s_kept : &s_dropped) += 1;
+    return whole ? MUSE_NOTE_SAVED : MUSE_NOTE_SAVED_PART;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static const char *const names[] = {
@@ -139,6 +172,10 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         char *at = strchr(argv[i], '@');
         if (!at) {
+#if CONFIG_MUSE_DICTAPHONE
+            s_dictaphone |= !strcmp(argv[i], "dictate");
+            s_storage &= strcmp(argv[i], "nowhere") != 0;
+#endif
             for (size_t o = 0; o < sizeof(OUTCOMES) / sizeof(OUTCOMES[0]); o++) {
                 if (!strcmp(argv[i], OUTCOMES[o])) {
                     s_outcomes[outcomes_n++] = (outcome_t)o;
@@ -149,6 +186,9 @@ int main(int argc, char **argv)
         *at = '\0';
         if (!strcmp(argv[i], "sleep")) {
             s_sleep_at = atoi(at + 1);
+        }
+        if (!strcmp(argv[i], "deaf")) {
+            s_deaf_at = atoi(at + 1);
         }
         for (size_t t = 0; t < sizeof(names) / sizeof(names[0]); t++) {
             if (!strcmp(argv[i], names[t])) {
@@ -165,6 +205,17 @@ int main(int argc, char **argv)
     if (!setjmp(s_over)) {
         voice_task(NULL);
     }
+#if CONFIG_MUSE_DICTAPHONE
+    if (s_dictaphone) {
+        char now[MUSE_CAPTION_MAX];
+        uint32_t v = UINT32_MAX;
+        muse_state_caption(now, sizeof(now), &v);
+        printf("kept=%d dropped=%d ms=%zu hatch=%d locked=%d idle=%d [%s] [%s]\n", s_kept, s_dropped,
+               s_note_frames / 16, s_begun, muse_state_recording_locked(), muse_state_mode(NULL) == MUSE_MODE_IDLE,
+               s_caption, now);
+        return 0;
+    }
+#endif
     printf("begun=%d sent=%d cancelled=%d locked=%d kept=%d idle=%d\n", s_begun, s_ended, s_cancelled,
            muse_state_recording_locked(), s_held_count + (s_rec != NULL), muse_state_mode(NULL) == MUSE_MODE_IDLE);
     return 0;

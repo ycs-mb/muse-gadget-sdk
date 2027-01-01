@@ -34,6 +34,7 @@
 #include "muse_chat.h"
 #include "muse_input.h"
 #include "muse_mem.h"
+#include "muse_notes.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_wifi.h"
@@ -193,6 +194,23 @@ static unsigned poll_events(void)
     return hit;
 }
 
+typedef enum { GO_ON, STOP, STOP_CANCEL } stop_t;
+
+/*
+ * Whether a recording should stop. Locked: another left tap stops, and so does
+ * the talk button or a right-half hold, so no single gesture is a trap.
+ * Push-to-talk stops on release as before; a left tap mid-hold is ignored.
+ */
+static stop_t poll_stop(bool locked)
+{
+    unsigned evs = poll_events();
+    if (locked && (evs & (1u << MUSE_LOCK_CANCEL))) {
+        return STOP_CANCEL;
+    }
+    unsigned stops = locked ? (1u << MUSE_LOCK_TOGGLE) | (1u << MUSE_PTT_DOWN) : (1u << MUSE_PTT_UP);
+    return evs & stops ? STOP : GO_ON;
+}
+
 /* Level stats of a recording, gathered chunk by chunk for the log. */
 typedef struct {
     double acc;
@@ -218,6 +236,22 @@ static void keep(rec_stats_t *st, const int16_t *pcm, size_t n)
         st->floor_db = db < st->floor_db ? db : st->floor_db;
         st->tail_db[st->chunks++ % 25] = db;
     }
+}
+
+/* Logs how a recording of n frames went. */
+static void log_recording(const rec_stats_t *st, size_t n, bool released)
+{
+    char tail[160];
+    int tl = 0;
+    size_t shown = st->chunks < 25 ? st->chunks : 25;
+    for (size_t i = st->chunks - shown; i < st->chunks; i++) {
+        tl += snprintf(tail + tl, sizeof(tail) - tl, " %.0f", st->tail_db[i % 25]);
+    }
+    ESP_LOGI(TAG, "end levels:%s", tail);
+    float rms_db = st->frames ? 10.0f * log10f((float)(st->acc / st->frames / (32768.0 * 32768.0)) + 1e-10f) : -100.0f;
+    ESP_LOGI(TAG, "recorded %.2fs%s: rms %.1f dBFS, peak %.1f dBFS, floor %.1f dBFS, %d clipped, gain %d dB",
+             (double)n / MUSE_AUDIO_RATE, released ? "" : " (max)", rms_db < -100.0f ? -100.0f : rms_db,
+             20.0 * log10((st->peak + 1) / 32768.0), st->floor_db, st->clipped, muse_settings_mic_gain());
 }
 
 /* Gives Hatch what it has room for of the note being recorded. */
@@ -344,16 +378,11 @@ static bool record(bool barge_in, bool locked, size_t *held, bool *cancelled, ch
          * last syllable, so keep going briefly after release.
          */
         if (!released || locked) {   /* locked: the X still counts in the tail */
-            unsigned evs = poll_events();
-            /* Locked: another left tap stops, and so does the talk button or
-             * a right-half hold, so no single gesture is a trap. Push-to-talk
-             * stops on release as before; a left tap mid-hold is ignored. */
-            if (locked && (evs & (1u << MUSE_LOCK_CANCEL))) {
+            stop_t stop = poll_stop(locked);
+            if (stop == STOP_CANCEL) {
                 *cancelled = true;   /* discard: stop now, no tail, never sent */
                 break;
             }
-            bool stop = locked ? (evs & ((1u << MUSE_LOCK_TOGGLE) | (1u << MUSE_PTT_DOWN))) != 0
-                               : (evs & (1u << MUSE_PTT_UP)) != 0;
             if (stop && !released) {
                 released = true;
                 stop_at = n + TAIL_FRAMES < max_frames ? n + TAIL_FRAMES : max_frames;
@@ -363,18 +392,7 @@ static bool record(bool barge_in, bool locked, size_t *held, bool *cancelled, ch
     muse_state_set_level(0);
     muse_state_set_recording_locked(false);
     *held = n - pre;
-
-    char tail[160];
-    int tl = 0;
-    size_t shown = st.chunks < 25 ? st.chunks : 25;
-    for (size_t i = st.chunks - shown; i < st.chunks; i++) {
-        tl += snprintf(tail + tl, sizeof(tail) - tl, " %.0f", st.tail_db[i % 25]);
-    }
-    ESP_LOGI(TAG, "end levels:%s", tail);
-    float rms_db = st.frames ? 10.0f * log10f((float)(st.acc / st.frames / (32768.0 * 32768.0)) + 1e-10f) : -100.0f;
-    ESP_LOGI(TAG, "recorded %.2fs%s: rms %.1f dBFS, peak %.1f dBFS, floor %.1f dBFS, %d clipped, gain %d dB",
-             (double)n / MUSE_AUDIO_RATE, released ? "" : " (max)", rms_db < -100.0f ? -100.0f : rms_db,
-             20.0 * log10((st.peak + 1) / 32768.0), st.floor_db, st.clipped, muse_settings_mic_gain());
+    log_recording(&st, n, released);
     return ok;
 }
 
@@ -816,6 +834,86 @@ static bool can_record(bool locked)
     return true;
 }
 
+#if CONFIG_MUSE_DICTAPHONE
+/*
+ * Dictaphone mode: records a note into flash, for the receiver (muse_notes.h).
+ * Muse hears nothing of it. The controls are as in record(); only the limit is
+ * longer, and the same held or locked.
+ */
+static void dictate(bool barge_in, bool locked, bool wake)
+{
+    const size_t max_frames = MUSE_AUDIO_RATE * MUSE_NOTE_MAX_SECS;
+    if (!muse_notes_begin()) {
+        go_idle("NO PLACE FOR NOTES");
+        return;
+    }
+    muse_state_set_recording_locked(locked);
+    muse_state_set_mode(MUSE_MODE_LISTENING);
+    muse_state_set_progress(0);
+    muse_state_set_caption(locked ? "LOCKED: TAP SAVE, X CANCEL" : "RECORDING NOTE");
+
+    rec_stats_t st = { 0 };
+    size_t n = 0;
+    for (size_t i = 0; !barge_in && i < s_pre_fill; i++) {
+        pre_get(i, s_chunk);
+        keep(&st, s_chunk, MUSE_AUDIO_CHUNK);
+        muse_notes_audio(s_chunk, MUSE_AUDIO_CHUNK);
+        n += MUSE_AUDIO_CHUNK;
+    }
+    for (int i = 0; barge_in && i < SETTLE_CHUNKS; i++) {
+        muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK);   /* the reply's tail */
+    }
+    size_t pre = n, stop_at = max_frames;
+    bool released = false, cancelled = false;
+    bool heard = true;      /* false: the microphone failed */
+    while (n + MUSE_AUDIO_CHUNK <= stop_at && (heard = muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) == ESP_OK)) {
+        muse_state_set_level(muse_audio_level(s_chunk, MUSE_AUDIO_CHUNK));
+        keep(&st, s_chunk, MUSE_AUDIO_CHUNK);
+        muse_notes_audio(s_chunk, MUSE_AUDIO_CHUNK);
+        n += MUSE_AUDIO_CHUNK;
+        muse_state_set_progress((float)n / max_frames);
+        if (n % (MUSE_AUDIO_CHUNK * 10) == 0) {
+            unsigned left = (max_frames - n) / MUSE_AUDIO_RATE;
+            muse_state_set_caption(locked ? "REC %u:%02u LEFT - TAP SAVE / X CANCEL" : "REC %u:%02u LEFT - LET GO TO SAVE",
+                                   left / 60, left % 60);
+        }
+        if (!released || locked) {
+            stop_t stop = poll_stop(locked);
+            if (stop == STOP_CANCEL) {
+                cancelled = true;
+                break;
+            }
+            if (stop && !released) {
+                released = true;
+                stop_at = n + TAIL_FRAMES < max_frames ? n + TAIL_FRAMES : max_frames;
+            }
+        }
+    }
+    muse_state_set_level(0);
+    muse_state_set_recording_locked(false);
+    log_recording(&st, n, released);
+
+    bool too_short = n - pre < MIN_HELD_FRAMES && !wake;
+    bool kept = !cancelled && !too_short;
+    if (kept) {
+        muse_state_set_caption("SAVING");   /* seen only when older notes have to make room */
+    }
+    muse_notes_saved_t saved = muse_notes_end(kept, heard);
+    if (cancelled) {
+        go_idle("CANCELLED, NOT SAVED");
+    } else if (too_short) {
+        go_idle(locked ? "TOO SHORT, NOT SAVED" : "HOLD LONGER TO RECORD");
+    } else if (saved == MUSE_NOTE_NOT_SAVED) {
+        go_idle("COULDN'T SAVE THE NOTE");
+    } else if (saved == MUSE_NOTE_SAVED_PART) {
+        go_idle("ONLY PART OF THE NOTE WAS SAVED");
+    } else {
+        muse_audio_chirp(0);
+        go_idle("");   /* the home screen says the rest */
+    }
+}
+#endif
+
 static void voice_task(void *arg)
 {
     bool pending_down = false;
@@ -826,7 +924,7 @@ static void voice_task(void *arg)
         if (!pending_down) {
             bool asleep = muse_state_asleep();
             bool battery = muse_state_on_battery();
-            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback;
+            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !muse_notes_sending();
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
              * without backing off, so retrying before it's read would spin. */
@@ -843,9 +941,10 @@ static void voice_task(void *arg)
             }
 #endif
             set_resting(rest);
+            bool dozes = battery && !muse_notes_sending();
             /* On battery Wi-Fi rests with the codecs, and between turns dozes
              * between beacons as xiaozhi's idle does; a press wakes it fully. */
-            muse_wifi_power(rest ? MUSE_WIFI_REST : battery ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
+            muse_wifi_power(rest ? MUSE_WIFI_REST : dozes ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
             if (rest) {
                 /* Wait for waking, USB power or a bench request without
                  * polling (the timeout is only a backstop, or a look for
@@ -896,6 +995,17 @@ static void voice_task(void *arg)
             continue;   /* a tap: it only woke Muse */
         }
         muse_wifi_power(MUSE_WIFI_FULL);
+#if CONFIG_MUSE_DICTAPHONE
+        if (muse_settings_dictaphone()) {
+            if (!muse_wifi_connected()) {
+                muse_wifi_apply();   /* so that the note can go right after */
+            }
+            dictate(pending_down, locked, wake);
+            pending_down = false;
+            pre_reset();
+            continue;
+        }
+#endif
         if (!can_record(locked)) {
             pending_down = false;
             continue;

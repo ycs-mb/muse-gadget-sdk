@@ -273,6 +273,16 @@ static cJSON *parse_literal(parser_t *p, const char *literal, int type) {
     return new_item(type);
 }
 
+static cJSON *parse_number(parser_t *p) {
+    char text[32];
+    size_t n = 0;
+    while (p->cur < p->end && n < sizeof(text) - 1 && *p->cur && strchr("+-.eE0123456789", *p->cur)) text[n++] = *p->cur++;
+    text[n] = '\0';
+    char *end;
+    double number = strtod(text, &end);
+    return end == text || *end ? NULL : cJSON_CreateNumber(number);
+}
+
 static cJSON *parse_value(parser_t *p) {
     skip_ws(p);
     if (p->cur >= p->end) return NULL;
@@ -292,6 +302,7 @@ static cJSON *parse_value(parser_t *p) {
     if (*p->cur == 't') return parse_literal(p, "true", cJSON_True);
     if (*p->cur == 'f') return parse_literal(p, "false", cJSON_False);
     if (*p->cur == 'n') return parse_literal(p, "null", cJSON_NULL);
+    if (*p->cur == '-' || isdigit((unsigned char)*p->cur)) return parse_number(p);
     return NULL;
 }
 
