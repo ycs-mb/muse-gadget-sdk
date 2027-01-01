@@ -53,7 +53,7 @@
 typedef struct {
     bool dictaphone;
     bool details;          /* not while recording or answering: only the mode then */
-    bool line;             /* the status line; in Ask Muse mode just to say a note arrived */
+    bool line;             /* the status line; in Ask Muse mode only for a note that arrived, or notes that can't */
     bool storage;
     bool tick;             /* a note has just arrived */
     int waiting;
@@ -295,11 +295,12 @@ static void describe(muse_mode_t mode, float now, view_t *v)
     v->storage = n.storage;
     v->tick = now - s_delivered_t < DELIVERED_S;
     v->details = v->dictaphone;
-    v->line = v->details || v->tick;
+    describe_status(&n, v);
+    v->line = v->details || v->tick || (n.waiting && v->status_color != COLOR_TEXT);
+    if (!v->line) {
+        v->status[0] = '\0';   /* or each percent sent would be a change to draw */
+    }
     if (!v->details) {
-        if (v->tick) {
-            describe_status(&n, v);
-        }
         return;
     }
     v->waiting = n.waiting;
@@ -310,7 +311,6 @@ static void describe(muse_mode_t mode, float now, view_t *v)
     } else {
         snprintf(v->length, sizeof(v->length), "%u MIN", (secs + 30) / 60);
     }
-    describe_status(&n, v);
     if (now - s_replaced_t < REPLACED_S) {
         strlcpy(v->warning, "OLDEST NOTE WAS REPLACED", sizeof(v->warning));
         v->warning_color = COLOR_DANGER;

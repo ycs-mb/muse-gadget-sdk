@@ -25,7 +25,8 @@
 /*
  * What the home screen adds in dictaphone mode (DICTAPHONE.md): that it's the
  * dictaphone, the notes waiting, how the last one went and how full the storage
- * is. In Ask Muse mode it only names the mode, and says when a note has arrived. LVGL's task only.
+ * is. In Ask Muse mode it only names the mode, and says when a note has
+ * arrived or the waiting ones can't be delivered. LVGL's task only.
  */
 
 /* Builds it on the home tile; called again after each turn of the picture, the old widgets gone. */

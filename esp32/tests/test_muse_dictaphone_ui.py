@@ -47,6 +47,14 @@ class Overlay(unittest.TestCase):
         for mode in ("LISTENING", "THINKING", "SPEAKING"):
             self.assertIn(f"mode == MUSE_MODE_{mode}", describe)
 
+    def test_ask_muse_shows_only_what_needs_a_look(self):
+        """One line there, for a note that arrived or notes that can't be delivered, and not for one going out."""
+        describe = function(NOTES_UI, "describe")
+        self.assertIn("v->line = v->details || v->tick || (n.waiting && v->status_color != COLOR_TEXT);", describe)
+        status = function(NOTES_UI, "describe_status")
+        for state in ("NOT_SET", "NO_WIFI", "UNREACHABLE", "DENIED", "REFUSED", "STUCK"):
+            self.assertRegex(status, rf"case MUSE_NOTES_{state}:\n\s+text = .*;\n\s+v->status_color = COLOR_(WARN|DANGER);")
+
     def test_touches_go_through_to_the_face(self):
         # Split talk reads the finger itself, but petting is the picture's own click.
         self.assertNotIn("lv_button_create", NOTES_UI)
