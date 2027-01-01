@@ -25,7 +25,7 @@ def supervise(plist, uid):
     child = None
     def stop(*a):
         if child and child.poll() is None:
-            child.terminate(); child.wait()
+            os.kill(child.pid, signal.SIGTERM)  # not wait(): the loop below is in it
         os._exit(0)
     signal.signal(signal.SIGTERM, stop)
     while True:
