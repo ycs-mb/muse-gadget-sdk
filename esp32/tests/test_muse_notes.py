@@ -173,7 +173,7 @@ class NotesTest(unittest.TestCase):
             self.assertEqual(stored[headers["X-Note-Id"]].read_bytes(), body)
         first = stored[sent[0][0]["X-Note-Id"]]
         self.assertEqual(first.parent.name, "2027-01-01")   # the day it was recorded
-        self.assertEqual(json.loads(first.with_suffix(".json").read_text())["timestamp"], "1798803960")
+        self.assertEqual(int(json.loads(first.with_suffix(".json").read_text())["timestamp"]), 1798803960)
         self.assertEqual([h.get("X-Note-Partial") for h, _ in sent], [None, None, None, "1", None])
 
     def test_start_with_an_old_partition_table(self) -> None:
