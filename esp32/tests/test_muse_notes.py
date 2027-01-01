@@ -18,10 +18,14 @@ and tools/muse/note_setup.py against the same limits."""
 from __future__ import annotations
 
 import base64
+import http.client
+import json
 import os
 import re
 import shlex
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -87,7 +91,90 @@ class NotesTest(unittest.TestCase):
         self.run_test("recording")
 
     def test_settings(self) -> None:
+        """A new receiver comes into use all at once, or not at all."""
         self.run_test("settings")
+
+    def test_full(self) -> None:
+        """A cancelled recording costs no other note, also with the storage full."""
+        self.run_test("full")
+
+    def test_stuck(self) -> None:
+        """Delivered is what the flash has let go of; the rest is deleted later, not sent again."""
+        self.run_test("stuck")
+
+    def test_home_only(self) -> None:
+        self.run_test("home_only")
+
+    def test_no_room(self) -> None:
+        self.run_test("no_room")
+
+    def test_real_receiver(self) -> None:
+        """What the firmware sends, over TLS to the Mac's receiver, and what it makes of the answers."""
+        script = Path(os.environ.get("DICTAPHONE_RECEIVER",
+                                     ROOT.parent / "tools" / "dictaphone-receiver" / "receiver.py"))
+        if not script.exists():
+            self.skipTest("the receiver (CGOTCHI-22B) isn't in this checkout")
+        if not shutil.which("openssl"):
+            self.skipTest("openssl not available")
+        tmp = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        cert, key, notes = tmp / "cert.pem", tmp / "key.pem", tmp / "notes"
+        # As DICTAPHONE.md has it.
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-days", "3650", "-subj", "/CN=cgotchi-notes", "-keyout", key, "-out", cert],
+                       check=True, capture_output=True)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DICTAPHONE_")}
+        receiver = subprocess.Popen(
+            [sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            env={**env, "DICTAPHONE_TOKEN": "test-token", "DICTAPHONE_DIR": str(notes), "DICTAPHONE_HOST": "127.0.0.1",
+                 "DICTAPHONE_PORT": str(port), "DICTAPHONE_TLS_CERT": str(cert), "DICTAPHONE_TLS_KEY": str(key)})
+        self.addCleanup(receiver.stdout.close)
+        self.addCleanup(receiver.wait)
+        self.addCleanup(receiver.kill)
+        self.assertIn("https://", receiver.stdout.readline())
+
+        pinned = ssl.create_default_context(cafile=str(cert))
+        pinned.check_hostname = False
+        board = subprocess.Popen([str(self.binary), "wire"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        sent, answers = [], []
+        while line := board.stdout.readline():
+            headers = {}
+            while line.strip():
+                name, _, value = line.decode().strip().partition(": ")
+                headers[name] = value
+                line = board.stdout.readline()
+            body = board.stdout.read(int(headers["Content-Length"]))
+            sent.append((headers, body))
+            if len(sent) == 5:
+                headers = {**headers, "Authorization": "Bearer another"}
+            c = http.client.HTTPSConnection("127.0.0.1", port, context=pinned, timeout=10)
+            c.request("POST", "/notes", body, headers)
+            r = c.getresponse()
+            answers.append((r.status, json.loads(r.read())))
+            c.close()
+            lost = len(sent) == 2
+            board.stdin.write(b"-1\n" if lost else f"{r.status} {json.dumps(answers[-1][1])}\n".encode())
+            board.stdin.flush()
+        err = board.stderr.read().decode()
+        for f in (board.stdin, board.stdout, board.stderr):
+            f.close()
+        self.assertEqual(board.wait(), 0, err)
+
+        self.assertEqual([a[0] for a in answers], [201, 201, 200, 201, 401])
+        self.assertEqual(answers[2][1]["status"], "duplicate")
+        self.assertEqual(sent[1], sent[2])
+        # Each note is there once, as it was sent.
+        stored = {p.stem: p for p in notes.glob("*/*.opus")}
+        self.assertEqual(set(stored), {h["X-Note-Id"] for h, _ in sent[:4]})
+        for headers, body in sent[:4]:
+            self.assertEqual(stored[headers["X-Note-Id"]].read_bytes(), body)
+        first = stored[sent[0][0]["X-Note-Id"]]
+        self.assertEqual(first.parent.name, "2027-01-01")   # the day it was recorded
+        self.assertEqual(json.loads(first.with_suffix(".json").read_text())["timestamp"], "1798803960")
+        self.assertEqual([h.get("X-Note-Partial") for h, _ in sent], [None, None, None, "1", None])
 
     def test_start_with_an_old_partition_table(self) -> None:
         """What the firmware claims itself is what partitions_muse.csv gives a device flashed over USB."""
@@ -173,8 +260,8 @@ class NoteSetupTest(unittest.TestCase):
         states = re.findall(r"\[MUSE_NOTES_\w+\] = \"([^\"]+)\"", source)
         self.assertEqual(set(states), set(note_setup.STATES))
         text = note_setup.describe({"storage": True, "set_up": True, "send": "denied", "waiting": 3, "waiting_ms": 90000,
-                                    "used_pct": 12, "delivered": 4, "replaced": 0})
-        self.assertIn("3 notes waiting (1.5 min)", text)
+                                    "partial": 1, "used_pct": 12, "delivered": 4, "replaced": 0})
+        self.assertIn("3 notes waiting (1.5 min), 1 of them incomplete, storage 12% full", text)
         self.assertIn("token", text)
 
 

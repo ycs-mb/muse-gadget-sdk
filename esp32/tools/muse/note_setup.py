@@ -44,9 +44,10 @@ STATES = {
     "not set up": "no receiver is set up",
     "sending": "sending",
     "no wifi": "waiting for Wi-Fi",
-    "unreachable": "the receiver doesn't answer, or has another certificate than the one given",
+    "unreachable": "the receiver doesn't answer, isn't on the home network, or has another certificate than the one given",
     "denied": "the receiver doesn't take the token",
     "refused": "the receiver won't take a note",
+    "stuck": "the receiver has a note that the board can't delete; the board tries again",
 }
 
 
@@ -85,7 +86,7 @@ def cert_base64(pem):
 
 
 def commands(url, token, cert):
-    """What to type into the board. The URL is last, so a first setup isn't tried half done."""
+    """What to type into the board. The URL is last: it puts all three into use."""
     lines = [("note.cert+=" if i else "note.cert=") + cert[i:i + CERT_LINE] for i in range(0, len(cert), CERT_LINE)]
     return lines + ["note.token=" + token, "note.url=" + url]
 
@@ -116,7 +117,8 @@ def notes(board):
 def describe(f):
     if not f["storage"]:
         return "The board has no place for notes."
-    return (f"{f['waiting']} notes waiting ({f['waiting_ms'] / 60000:.1f} min), storage {f['used_pct']}% full, "
+    partial = f" {f['partial']} of them incomplete," if f["partial"] else ""
+    return (f"{f['waiting']} notes waiting ({f['waiting_ms'] / 60000:.1f} min),{partial} storage {f['used_pct']}% full, "
             f"{f['delivered']} delivered since it started. Now: {STATES.get(f['send'], f['send'])}.")
 
 

@@ -52,7 +52,7 @@ static const char *const OUTCOMES[] = { "answered", "lost", "quiet", "failed", "
 
 static struct { muse_ptt_t type; int at; } s_script[8];
 static outcome_t s_outcomes[16], s_outcome;
-static int s_events_n, s_chunk_n, s_begun, s_ended, s_cancelled, s_answered, s_sleep_at;
+static int s_events_n, s_chunk_n, s_begun, s_ended, s_cancelled, s_answered, s_sleep_at, s_deaf_at;
 static bool s_up;
 static jmp_buf s_over;
 
@@ -89,7 +89,7 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
 {
     memset(mono, 0, frames * sizeof(*mono));
     script_tick();
-    return ESP_OK;
+    return s_chunk_n == s_deaf_at ? ESP_FAIL : ESP_OK;
 }
 
 void muse_hatch_turn_begin(void) { s_begun++; s_up = false; }
@@ -152,14 +152,14 @@ void muse_notes_audio(const int16_t *pcm, size_t frames)
 {
     (void)pcm;
     s_note_frames += s_recording ? frames : 0;
-}
-bool muse_notes_end(bool keep)
-{
     uint32_t v = UINT32_MAX;
     muse_state_caption(s_caption, sizeof(s_caption), &v);   /* the last one while recording */
+}
+muse_notes_saved_t muse_notes_end(bool keep, bool whole)
+{
     s_recording = false;
     *(keep ? &s_kept : &s_dropped) += 1;
-    return true;
+    return whole ? MUSE_NOTE_SAVED : MUSE_NOTE_SAVED_PART;
 }
 #endif
 
@@ -186,6 +186,9 @@ int main(int argc, char **argv)
         *at = '\0';
         if (!strcmp(argv[i], "sleep")) {
             s_sleep_at = atoi(at + 1);
+        }
+        if (!strcmp(argv[i], "deaf")) {
+            s_deaf_at = atoi(at + 1);
         }
         for (size_t t = 0; t < sizeof(names) / sizeof(names[0]); t++) {
             if (!strcmp(argv[i], names[t])) {

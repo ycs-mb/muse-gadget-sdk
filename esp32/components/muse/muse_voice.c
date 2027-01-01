@@ -865,7 +865,8 @@ static void dictate(bool barge_in, bool locked, bool wake)
     }
     size_t pre = n, stop_at = max_frames;
     bool released = false, cancelled = false;
-    while (n + MUSE_AUDIO_CHUNK <= stop_at && muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) == ESP_OK) {
+    bool heard = true;      /* false: the microphone failed */
+    while (n + MUSE_AUDIO_CHUNK <= stop_at && (heard = muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) == ESP_OK)) {
         muse_state_set_level(muse_audio_level(s_chunk, MUSE_AUDIO_CHUNK));
         keep(&st, s_chunk, MUSE_AUDIO_CHUNK);
         muse_notes_audio(s_chunk, MUSE_AUDIO_CHUNK);
@@ -893,13 +894,19 @@ static void dictate(bool barge_in, bool locked, bool wake)
     log_recording(&st, n, released);
 
     bool too_short = n - pre < MIN_HELD_FRAMES && !wake;
-    bool saved = muse_notes_end(!cancelled && !too_short);
+    bool kept = !cancelled && !too_short;
+    if (kept) {
+        muse_state_set_caption("SAVING");   /* seen only when older notes have to make room */
+    }
+    muse_notes_saved_t saved = muse_notes_end(kept, heard);
     if (cancelled) {
         go_idle("CANCELLED, NOT SAVED");
     } else if (too_short) {
         go_idle(locked ? "TOO SHORT, NOT SAVED" : "HOLD LONGER TO RECORD");
-    } else if (!saved) {
-        go_idle("COULDN'T SAVE ALL OF THE NOTE");
+    } else if (saved == MUSE_NOTE_NOT_SAVED) {
+        go_idle("COULDN'T SAVE THE NOTE");
+    } else if (saved == MUSE_NOTE_SAVED_PART) {
+        go_idle("ONLY PART OF THE NOTE WAS SAVED");
     } else {
         muse_audio_chirp(0);
         go_idle("");   /* the home screen says the rest */

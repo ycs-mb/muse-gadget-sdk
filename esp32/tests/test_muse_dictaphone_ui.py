@@ -18,7 +18,7 @@ def function(source, name):
 class Overlay(unittest.TestCase):
     def test_every_send_state_has_words(self):
         states = set(re.findall(r"^\s+(MUSE_NOTES_\w+),", NOTES_H, re.M))
-        self.assertEqual(len(states), 7)
+        self.assertEqual(len(states), 8)
         status = function(NOTES_UI, "describe_status")
         # Idle with notes waiting is the default: saved.
         self.assertEqual(set(re.findall(r"case (MUSE_NOTES_\w+):", status)), states - {"MUSE_NOTES_IDLE"})
@@ -35,8 +35,9 @@ class Overlay(unittest.TestCase):
 
     def test_warnings_fit_their_buffer_and_the_screen(self):
         size = int(re.search(r"char warning\[(\d+)\]", NOTES_UI).group(1))
-        texts = re.findall(r'strlcpy\(v->warning, "([^"]*)"', NOTES_UI)
+        texts = re.findall(r'"([A-Z][A-Z :]*)"', "".join(re.findall(r"strlcpy\(v->warning,.*", NOTES_UI)))
         self.assertIn("FULL: OLDEST WILL BE REPLACED", texts)
+        self.assertEqual(len(texts), 4)
         for text in texts:
             self.assertLess(len(text), size)
             self.assertLessEqual(len(text) * CHAR_W + 12, 296 - 16)
@@ -44,7 +45,7 @@ class Overlay(unittest.TestCase):
     def test_only_the_mode_stays_while_recording(self):
         describe = function(NOTES_UI, "describe")
         for mode in ("LISTENING", "THINKING", "SPEAKING"):
-            self.assertIn(f"mode != MUSE_MODE_{mode}", describe)
+            self.assertIn(f"mode == MUSE_MODE_{mode}", describe)
 
     def test_touches_go_through_to_the_face(self):
         # Split talk reads the finger itself, but petting is the picture's own click.
@@ -55,7 +56,7 @@ class Overlay(unittest.TestCase):
 
     def test_the_token_is_never_read_for_the_screen(self):
         for source in (NOTES_UI, MODES_UI):
-            self.assertNotIn("muse_settings_note_token", source)
+            self.assertNotIn("muse_settings_note_receiver", source)
             self.assertNotIn("muse_settings_note_url", source)
 
 

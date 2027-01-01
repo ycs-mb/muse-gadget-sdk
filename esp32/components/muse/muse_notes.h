@@ -38,8 +38,15 @@
 bool muse_notes_begin(void);
 /* 16 kHz mono; never waits for the flash. */
 void muse_notes_audio(const int16_t *pcm, size_t frames);
-/* Keeps the note, or forgets it. Returns once it's safe in flash; false if it couldn't be kept. */
-bool muse_notes_end(bool keep);
+typedef enum {
+    MUSE_NOTE_NOT_SAVED,
+    MUSE_NOTE_SAVED_PART,    /* some of it is missing; the screen and the receiver are told */
+    MUSE_NOTE_SAVED,
+} muse_notes_saved_t;
+
+/* Keeps the note, or forgets it. `whole`: the microphone gave all there was to hear. Returns once
+ * the note is safe in flash, which takes seconds if older ones have to make room for a long one. */
+muse_notes_saved_t muse_notes_end(bool keep, bool whole);
 
 /* ---- For the screen ---- */
 
@@ -51,16 +58,18 @@ typedef enum {
     MUSE_NOTES_UNREACHABLE,   /* the receiver didn't answer, or isn't the one set up; trying again */
     MUSE_NOTES_DENIED,        /* it doesn't take our token */
     MUSE_NOTES_REFUSED,       /* it won't take this note; it stays, and is tried again later */
+    MUSE_NOTES_STUCK,         /* it has the note, but the flash won't delete it; trying again */
 } muse_notes_send_t;
 
 typedef struct {
     bool storage;             /* false: there's nowhere to keep notes */
     int waiting;              /* notes kept, not yet delivered */
     uint32_t waiting_ms;      /* their length */
+    int partial;              /* how many of them miss some of the recording */
     int used_pct;             /* of the storage, 0..100; 80 and up is worth a warning */
     bool replaces_oldest;     /* a full-length note now would push out the oldest one */
     uint32_t replaced;        /* notes pushed out since boot */
-    uint32_t delivered;       /* and delivered: a change is a tick to show */
+    uint32_t delivered;       /* and delivered and deleted: a change is a tick to show */
     int send_pct;             /* of the note going now, 0..100 */
     muse_notes_send_t send;
 } muse_notes_status_t;

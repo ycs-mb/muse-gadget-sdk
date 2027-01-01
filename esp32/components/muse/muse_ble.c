@@ -159,14 +159,20 @@ static void run_command(char *cmd)
         }
     } else if (!strcmp(cmd, "note.url")) {
         esp_err_t err = muse_settings_set_note_url(v);
-        res = err == ESP_OK ? res : err == ESP_ERR_INVALID_SIZE ? "error: too long" : "error: must be https://";
+        res = err == ESP_OK ? res
+              : err == ESP_ERR_INVALID_SIZE ? "error: too long"
+              : err == ESP_ERR_INVALID_ARG ? "error: must be https://"
+              : err == ESP_ERR_INVALID_STATE ? "error: send note.token and note.cert first"
+                                             : "error: couldn't save it, nothing changed";
     } else if (!strcmp(cmd, "note.token")) {
-        if (muse_settings_set_note_token(v) != ESP_OK) {
-            res = "error: token too long";
+        esp_err_t err = muse_settings_set_note_token(v);
+        if (err != ESP_OK) {
+            res = err == ESP_ERR_INVALID_SIZE ? "error: token too long" : "error: no memory";
         }
     } else if (!strcmp(cmd, "note.cert") || !strcmp(cmd, "note.cert+")) {
-        if (muse_settings_set_note_cert(v, cmd[9] == '+') != ESP_OK) {
-            res = "error: certificate too long";
+        esp_err_t err = muse_settings_set_note_cert(v, cmd[9] == '+');
+        if (err != ESP_OK) {
+            res = err == ESP_ERR_INVALID_SIZE ? "error: certificate too long" : "error: no memory";
         }
     } else if (!strcmp(cmd, "hatch.test")) {
         muse_hatch_test();

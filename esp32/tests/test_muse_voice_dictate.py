@@ -67,6 +67,11 @@ class VoiceDictateTest(VoiceHarnessTest):
         n = self.note("lock@20", "lock@24")
         self.assertEqual((n["kept"], n["dropped"], n["after"]), (0, 1, "TOO SHORT, NOT SAVED"))
 
+    def test_the_microphone_fails(self) -> None:
+        for start in ("lock@20", "down@20"):
+            n = self.note(start, "deaf@200")
+            self.assertEqual((n["kept"], n["idle"], n["after"]), (1, True, "ONLY PART OF THE NOTE WAS SAVED"))
+
     def test_nowhere_to_keep_it(self) -> None:
         n = self.note("nowhere", "down@20", "up@200")
         self.assertEqual((n["kept"], n["dropped"], n["after"]), (0, 0, "NO PLACE FOR NOTES"))

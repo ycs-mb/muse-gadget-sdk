@@ -651,13 +651,14 @@ static bool console_command(char *line, bool whole)
             [MUSE_NOTES_UNREACHABLE] = "unreachable",
             [MUSE_NOTES_DENIED] = "denied",
             [MUSE_NOTES_REFUSED] = "refused",
+            [MUSE_NOTES_STUCK] = "stuck",
         };
         muse_notes_status_t n;
         muse_notes_status(&n);
         printf("@notes {\"storage\":%s,\"set_up\":%s,\"send\":\"%s\",\"waiting\":%d,\"waiting_ms\":%u,"
-               "\"used_pct\":%d,\"delivered\":%u,\"replaced\":%u}\n",
+               "\"partial\":%d,\"used_pct\":%d,\"delivered\":%u,\"replaced\":%u}\n",
                n.storage ? "true" : "false", muse_settings_notes_set_up() ? "true" : "false", sends[n.send],
-               n.waiting, (unsigned)n.waiting_ms, n.used_pct, (unsigned)n.delivered, (unsigned)n.replaced);
+               n.waiting, (unsigned)n.waiting_ms, n.partial, n.used_pct, (unsigned)n.delivered, (unsigned)n.replaced);
         fflush(stdout);
         return true;
     }

@@ -16,8 +16,10 @@
 
 #include "muse_settings.h"
 
+#include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -25,11 +27,19 @@
 #include "nvs_flash.h"
 
 #include "muse_link.h"
+#include "muse_mem.h"
 
 static const char *TAG = "muse_settings";
 
 #define NS "muse"
 #define DEFAULT_HOST "hatch.metaaivm.com"
+
+/* Where dictaphone notes go. Its layout is in NVS. */
+typedef struct {
+    char url[MUSE_NOTE_URL_MAX + 1];
+    char token[MUSE_NOTE_TOKEN_MAX + 1];
+    char cert[MUSE_NOTE_CERT_MAX + 1];
+} note_receiver_t;
 
 static struct {
     uint8_t volume;
@@ -45,9 +55,7 @@ static struct {
     char vm[MUSE_VM_MAX + 1];
     char token[MUSE_TOKEN_MAX + 1];
     bool dictaphone;
-    char note_url[MUSE_NOTE_URL_MAX + 1];
-    char note_token[MUSE_NOTE_TOKEN_MAX + 1];
-    char note_cert[MUSE_NOTE_CERT_MAX + 1];
+    note_receiver_t note;
 } s = {
     .volume = 70,
     .speaker_on = true,
@@ -62,6 +70,7 @@ static struct {
 static SemaphoreHandle_t s_lock;
 static nvs_handle_t s_nvs;
 static muse_setting_cb_t s_listener;
+static note_receiver_t *s_note_draft;
 
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
@@ -140,9 +149,10 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "dictaphone", &b) == ESP_OK) {
         s.dictaphone = b;
     }
-    load_str("note_url", s.note_url, sizeof(s.note_url));
-    load_str("note_token", s.note_token, sizeof(s.note_token));
-    load_str("note_cert", s.note_cert, sizeof(s.note_cert));
+    size_t len = sizeof(s.note);
+    if (nvs_get_blob(s_nvs, "note", &s.note, &len) != ESP_OK || len != sizeof(s.note)) {
+        memset(&s.note, 0, sizeof(s.note));
+    }
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -335,23 +345,95 @@ void muse_settings_set_dictaphone(bool on)
 bool muse_settings_notes_set_up(void)
 {
     bool set;
-    LOCKED(set = s.note_url[0] && s.note_token[0] && s.note_cert[0]);
+    LOCKED(set = s.note.url[0] && s.note.token[0] && s.note.cert[0]);
     return set;
 }
 
 void muse_settings_note_url(char out[MUSE_NOTE_URL_MAX + 1])
 {
-    LOCKED(strlcpy(out, s.note_url, MUSE_NOTE_URL_MAX + 1));
+    LOCKED(strlcpy(out, s.note.url, MUSE_NOTE_URL_MAX + 1));
 }
 
-void muse_settings_note_token(char out[MUSE_NOTE_TOKEN_MAX + 1])
+void muse_settings_note_receiver(char url[MUSE_NOTE_URL_MAX + 1], char token[MUSE_NOTE_TOKEN_MAX + 1],
+                                 char cert[MUSE_NOTE_CERT_MAX + 1])
 {
-    LOCKED(strlcpy(out, s.note_token, MUSE_NOTE_TOKEN_MAX + 1));
+    LOCKED({
+        strlcpy(url, s.note.url, MUSE_NOTE_URL_MAX + 1);
+        strlcpy(token, s.note.token, MUSE_NOTE_TOKEN_MAX + 1);
+        strlcpy(cert, s.note.cert, MUSE_NOTE_CERT_MAX + 1);
+    });
 }
 
-void muse_settings_note_cert(char out[MUSE_NOTE_CERT_MAX + 1])
+/* What has been given for the next muse_settings_set_note_url(), starting from what's in use. */
+static note_receiver_t *note_draft(void)
 {
-    LOCKED(strlcpy(out, s.note_cert, MUSE_NOTE_CERT_MAX + 1));
+    if (!s_note_draft) {
+        s_note_draft = heap_caps_malloc(sizeof(*s_note_draft), MUSE_BIG_CAPS);
+        if (s_note_draft) {
+            *s_note_draft = s.note;
+        }
+    }
+    return s_note_draft;
+}
+
+esp_err_t muse_settings_set_note_token(const char *token)
+{
+    if (strlen(token) > MUSE_NOTE_TOKEN_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    esp_err_t err = ESP_ERR_NO_MEM;
+    LOCKED({
+        if (note_draft()) {
+            strlcpy(s_note_draft->token, token, sizeof(s_note_draft->token));
+            err = ESP_OK;
+        }
+    });
+    return err;
+}
+
+esp_err_t muse_settings_set_note_cert(const char *base64, bool append)
+{
+    esp_err_t err = ESP_ERR_NO_MEM;
+    LOCKED({
+        if (note_draft()) {
+            size_t have = append ? strlen(s_note_draft->cert) : 0;
+            size_t add = strlen(base64);
+            err = have + add > MUSE_NOTE_CERT_MAX ? ESP_ERR_INVALID_SIZE : ESP_OK;
+            if (err == ESP_OK) {
+                memcpy(s_note_draft->cert + have, base64, add + 1);
+            }
+        }
+    });
+    return err;
+}
+
+/* One value in NVS, so that it's the old receiver or the new one, whole, whenever the power goes. */
+static esp_err_t save_note_draft(const char *url)
+{
+    note_receiver_t *d = note_draft();
+    if (!d) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (url[0] && (!d->token[0] || !d->cert[0])) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (url[0]) {
+        strlcpy(d->url, url, sizeof(d->url));
+    } else {
+        memset(d, 0, sizeof(*d));
+    }
+    esp_err_t err = nvs_set_blob(s_nvs, "note", d, sizeof(*d));
+    if (err == ESP_OK) {
+        err = nvs_commit(s_nvs);
+    }
+    if (err == ESP_OK) {
+        s.note = *d;
+    } else {
+        ESP_LOGE(TAG, "receiver not saved: %s", esp_err_to_name(err));
+    }
+    free(d);
+    s_note_draft = NULL;
+    return err;
 }
 
 esp_err_t muse_settings_set_note_url(const char *url)
@@ -362,45 +444,8 @@ esp_err_t muse_settings_set_note_url(const char *url)
     if (url[0] && strncmp(url, "https://", 8) != 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    LOCKED({
-        strlcpy(s.note_url, url, sizeof(s.note_url));
-        save_str("note_url", s.note_url);
-        if (!url[0]) {
-            s.note_token[0] = s.note_cert[0] = '\0';
-            save_str("note_token", "");
-            save_str("note_cert", "");
-        }
-    });
-    notify(MUSE_SETTING_NOTES);
-    return ESP_OK;
-}
-
-esp_err_t muse_settings_set_note_token(const char *token)
-{
-    if (strlen(token) > MUSE_NOTE_TOKEN_MAX) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-    LOCKED({
-        strlcpy(s.note_token, token, sizeof(s.note_token));
-        save_str("note_token", s.note_token);
-    });
-    notify(MUSE_SETTING_NOTES);
-    return ESP_OK;
-}
-
-esp_err_t muse_settings_set_note_cert(const char *base64, bool append)
-{
-    esp_err_t err = ESP_OK;
-    LOCKED({
-        size_t have = append ? strlen(s.note_cert) : 0;
-        size_t add = strlen(base64);
-        if (have + add > MUSE_NOTE_CERT_MAX) {
-            err = ESP_ERR_INVALID_SIZE;
-        } else {
-            memcpy(s.note_cert + have, base64, add + 1);
-            save_str("note_cert", s.note_cert);
-        }
-    });
+    esp_err_t err;
+    LOCKED(err = save_note_draft(url));
     if (err == ESP_OK) {
         notify(MUSE_SETTING_NOTES);
     }

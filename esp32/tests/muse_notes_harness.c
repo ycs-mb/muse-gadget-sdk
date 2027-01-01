@@ -22,14 +22,20 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include "lwip/netdb.h"
 #include "nvs_flash.h"
 
 static time_t s_now;
 #define time(t) ((void)(t), s_now)
+#define getaddrinfo fake_getaddrinfo
+#define freeaddrinfo(a) ((void)(a))
+static int fake_getaddrinfo(const char *host, const char *port, const struct addrinfo *hints, struct addrinfo **out);
 
 #include "../components/muse/muse_notes.c"
 
 #undef time
+#undef getaddrinfo
+#undef freeaddrinfo
 
 #define CHECK(x)                                                                                  \
     do {                                                                                          \
@@ -49,7 +55,9 @@ static uint8_t *s_mem;
 static esp_partition_t s_part = { .address = PARTITION_AT, .size = ROOM };
 static bool s_in_table = true;
 static int s_registered;
+static bool s_no_room;
 static bool s_flash_fails;
+static bool s_flash_stuck;     /* takes writes and erases, and does nothing */
 
 const esp_partition_t *esp_partition_find_first(esp_partition_type_t type, esp_partition_subtype_t subtype,
                                                 const char *label)
@@ -64,6 +72,9 @@ esp_err_t esp_partition_register_external(esp_flash_t *chip, size_t offset, size
 {
     CHECK(!chip && type == ESP_PARTITION_TYPE_DATA);
     s_registered++;
+    if (s_no_room) {
+        return ESP_ERR_INVALID_ARG;   /* IDF's answer to an overlap */
+    }
     printf("%s 0x%x 0x%zx %zu\n", label, subtype, offset, size);
     *out = &s_part;
     return ESP_OK;
@@ -79,7 +90,7 @@ esp_err_t esp_partition_read(const esp_partition_t *p, size_t at, void *buf, siz
 esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *buf, size_t len)
 {
     CHECK(at + len <= p->size);
-    for (size_t i = 0; i < len; i++) {
+    for (size_t i = 0; i < len && !s_flash_stuck; i++) {
         s_mem[at + i] &= ((const uint8_t *)buf)[i];
     }
     return s_flash_fails ? ESP_FAIL : ESP_OK;
@@ -88,7 +99,7 @@ esp_err_t esp_partition_write(const esp_partition_t *p, size_t at, const void *b
 esp_err_t esp_partition_erase_range(const esp_partition_t *p, size_t at, size_t len)
 {
     CHECK(at + len <= p->size);
-    memset(s_mem + at, 0xff, len);
+    memset(s_mem + at, 0xff, s_flash_stuck ? 0 : len);
     return ESP_OK;
 }
 
@@ -140,6 +151,28 @@ esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *v)
     (void)h;
     strcpy(nvs_item(key, true), v);
     return ESP_OK;
+}
+static uint8_t s_blob[4000];
+static size_t s_blob_len;
+static esp_err_t s_nvs_error = ESP_OK;
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
+{
+    (void)h;
+    CHECK(!strcmp(key, "note"));
+    if (!s_blob_len || s_blob_len > *len) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    memcpy(out, s_blob, *len = s_blob_len);
+    return ESP_OK;
+}
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *v, size_t len)
+{
+    (void)h;
+    CHECK(!strcmp(key, "note") && len <= sizeof(s_blob));
+    if (s_nvs_error == ESP_OK) {
+        memcpy(s_blob, v, s_blob_len = len);
+    }
+    return s_nvs_error;
 }
 esp_err_t nvs_get_u16(nvs_handle_t h, const char *key, uint16_t *out)
 {
@@ -357,9 +390,37 @@ const char *opus_strerror(int error) { (void)error; return "fake"; }
 
 /* ---- The receiver ---- */
 
+static const char *s_address = "192.168.1.20";   /* NULL: nobody has that name here */
+
+static int fake_getaddrinfo(const char *host, const char *port, const struct addrinfo *hints, struct addrinfo **out)
+{
+    (void)hints;
+    static struct sockaddr_in v4;
+    static struct sockaddr_in6 v6;
+    static struct addrinfo a;
+    CHECK(!strcmp(host, "mac.local") && !port);
+    if (!s_address) {
+        return EAI_NONAME;
+    }
+    memset(&a, 0, sizeof(a));
+    if (inet_pton(AF_INET, s_address, &v4.sin_addr) == 1) {
+        v4.sin_family = AF_INET;
+        a.ai_addr = (struct sockaddr *)&v4;
+    } else {
+        CHECK(inet_pton(AF_INET6, s_address, &v6.sin6_addr) == 1);
+        v6.sin6_family = AF_INET6;
+        a.ai_addr = (struct sockaddr *)&v6;
+    }
+    *out = &a;
+    return 0;
+}
+
+/* In the "wire" test the request goes to test_muse_notes.py, and its answer comes back. */
+static bool s_wire;
+
 typedef struct {
     int status;             /* 0: it can't be reached */
-    const char *answer;     /* NULL: {"id": "<the note's>"} */
+    const char *answer;     /* NULL: what Sheldon's receiver says of a new note */
     int cut_at;             /* hangs up after this many bytes, if not 0 */
     void (*meanwhile)(void);    /* halfway through the note */
 } answer_t;
@@ -381,6 +442,11 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
     /* Its certificate, and its alone. */
     CHECK(config->cert_len == 4 && !memcmp(config->cert_pem, "cert", 4) && config->skip_cert_common_name_check);
     memset(&s_http, 0, sizeof(s_http));
+    if (s_wire) {
+        s_http.a.status = 1;
+        s_requests++;
+        return &s_http;
+    }
     CHECK(s_requests < s_answers_n);
     s_http.a = s_answers[s_requests++];
     return &s_http;
@@ -417,6 +483,14 @@ int esp_http_client_write(esp_http_client_handle_t c, const char *data, int len)
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c)
 {
     CHECK(c->got == c->declared || c->a.cut_at);   /* or it would wait for the rest */
+    if (s_wire) {
+        static char line[1024];
+        printf("%sContent-Length: %d\n\n", c->headers, c->declared);
+        fwrite(s_body, 1, (size_t)c->got, stdout);
+        fflush(stdout);
+        CHECK(fgets(line, sizeof(line), stdin));
+        c->a.status = (int)strtol(line, (char **)&c->a.answer, 10);
+    }
     return c->a.status < 0 ? -1 : 0;
 }
 int esp_http_client_get_status_code(esp_http_client_handle_t c) { return c->a.status; }
@@ -426,7 +500,8 @@ int esp_http_client_read_response(esp_http_client_handle_t c, char *buf, int len
     if (c->a.answer) {
         snprintf(out, sizeof(out), "%s", c->a.answer);
     } else {
-        snprintf(out, sizeof(out), "{\"id\": \"%s\"}", c->id);
+        snprintf(out, sizeof(out), "{\"status\": \"saved\", \"note_id\": \"%s\", \"bytes\": %d, \"sha256\": \"%064d\"}",
+                 c->id, c->got, 0);
     }
     int n = (int)strlen(out) < len ? (int)strlen(out) : len;
     memcpy(buf, out, (size_t)n);
@@ -459,17 +534,18 @@ static void set_up(void)
     mount();
 }
 
-static bool record_ms(int ms, bool keep)
+static muse_notes_saved_t record_ms(int ms, bool keep)
 {
     CHECK(muse_notes_begin());
     s_to_come = (size_t)ms * 16;
     s_will_keep = keep;
-    bool ok = record_note();
-    s_saved = ok;
+    s_whole = true;
+    muse_notes_saved_t saved = record_note();
+    s_saved = saved;
     s_done->count = 0;
-    CHECK(muse_notes_end(keep) == ok);
+    CHECK(muse_notes_end(keep, true) == saved);
     s_done->count = 0;
-    return ok;
+    return saved;
 }
 
 static muse_notes_status_t status(void)
@@ -497,7 +573,7 @@ static void test_note(void)
                                  "Content-Type: audio/ogg\n"
                                  "X-Note-Id: 101112131415161718191a1b1c1d1e1f\n"
                                  "X-Note-Duration-Ms: 7300\n"
-                                 "X-Note-Recorded-At: 2027-01-01T11:46:00Z\n") == 0);
+                                 "X-Note-Timestamp: 1798803960\n") == 0);
     /* Every frame is there, in order, and the length is exact. */
     uint32_t frames = 0;
     uint64_t end = 0;
@@ -524,7 +600,7 @@ static void test_note(void)
     CHECK(record_ms(1000, true));
     answer(201);
     send_all(s_buf, &s_backoff);
-    CHECK(!strstr(s_http.headers, "Recorded-At") && status().delivered == 2);
+    CHECK(!strstr(s_http.headers, "Timestamp") && status().delivered == 2);
 }
 
 static void test_answers(void)
@@ -532,10 +608,11 @@ static void test_answers(void)
     static const struct { answer_t a; muse_notes_send_t send; } cases[] = {
         { { 0, NULL, 0, NULL }, MUSE_NOTES_UNREACHABLE },
         { { -1, NULL, 0, NULL }, MUSE_NOTES_UNREACHABLE },      /* no answer after the note */
-        { { 200, "{\"id\": \"101112131415161718191a1b1c1d1e1e\"}", 0, NULL }, MUSE_NOTES_UNREACHABLE },
+        { { 200, "{\"note_id\": \"101112131415161718191a1b1c1d1e1e\"}", 0, NULL }, MUSE_NOTES_UNREACHABLE },
         { { 200, "", 0, NULL }, MUSE_NOTES_UNREACHABLE },
         { { 200, "<html>Sign in</html>", 0, NULL }, MUSE_NOTES_UNREACHABLE },
-        { { 200, "{\"id\": 5}", 0, NULL }, MUSE_NOTES_UNREACHABLE },
+        { { 200, "{\"note_id\": 5}", 0, NULL }, MUSE_NOTES_UNREACHABLE },
+        { { 200, "{\"id\": \"101112131415161718191a1b1c1d1e1f\"}", 0, NULL }, MUSE_NOTES_UNREACHABLE },
         { { 204, NULL, 0, NULL }, MUSE_NOTES_UNREACHABLE },
         { { 302, NULL, 0, NULL }, MUSE_NOTES_UNREACHABLE },
         { { 429, NULL, 0, NULL }, MUSE_NOTES_UNREACHABLE },
@@ -627,18 +704,18 @@ static void test_replaced_while_sending(void)
 static void test_recording(void)
 {
     set_up();
-    CHECK(record_ms(5000, false) && status().waiting == 0 && !s_notified);   /* cancelled */
+    CHECK(record_ms(5000, false) == MUSE_NOTE_NOT_SAVED && status().waiting == 0 && !s_notified);   /* cancelled */
     CHECK(record_ms(0, true));     /* nothing said is still a note, if a short one */
     CHECK(record_ms(60, true) && record_ms(61, true) && status().waiting_ms == 121);
 
     /* The encoder fails partway, then the flash does: what there is stays. */
     s_opus.fails = true;
-    CHECK(!record_ms(1000, true));
+    CHECK(record_ms(1000, true) == MUSE_NOTE_SAVED_PART && status().partial == 1);
     s_opus.fails = false;
     s_flash_fails = true;
-    CHECK(!record_ms(5000, true));
+    CHECK(record_ms(5000, true) == MUSE_NOTE_NOT_SAVED);
     s_flash_fails = false;
-    CHECK(record_ms(1000, true));
+    CHECK(record_ms(1000, true) == MUSE_NOTE_SAVED && status().partial == 1);
 
     /* Too slow for the microphone: some is lost, and counted, and the rest goes on. */
     CHECK(muse_notes_begin());
@@ -649,7 +726,124 @@ static void test_recording(void)
     CHECK(s_dropped == 16000);
     s_to_come = 0;
     s_will_keep = true;
-    CHECK(record_note() && s_rec->samples == BACKLOG_SECS * 16000);
+    CHECK(record_note() == MUSE_NOTE_SAVED_PART && s_rec->samples == BACKLOG_SECS * 16000);
+    CHECK(status().partial == 2);
+
+    /* The receiver is told which those are. */
+    int whole = 0, partial = 0;
+    for (int i = 0; i < 6; i++) {
+        s_requests = 0;
+        s_answers_n = 1;
+        s_answers[0] = (answer_t){ .status = 0 };
+        muse_note_info_t n;
+        CHECK(next_note(0, &n));
+        send_all(s_buf, &s_backoff);
+        CHECK(!strstr(s_http.headers, "X-Note-Partial: 1\n") == !n.partial);
+        *(n.partial ? &partial : &whole) += 1;
+        CHECK(delete_note(n.seq));
+    }
+    CHECK(whole == 4 && partial == 2 && status().waiting == 0 && status().partial == 0);
+}
+
+/* With the storage full, cancelling costs nothing and keeping costs the oldest. */
+static void test_full(void)
+{
+    set_up();
+    CHECK(record_ms(7000, true) && record_ms(7000, true) && record_ms(7000, true));
+    CHECK(status().replaces_oldest);
+    for (int i = 0; i < 3; i++) {
+        CHECK(record_ms(9000, false) == MUSE_NOTE_NOT_SAVED);
+        CHECK(status().waiting == 3 && status().replaced == 0);
+    }
+    mount();
+    CHECK(status().waiting == 3);
+    CHECK(record_ms(9000, true) == MUSE_NOTE_SAVED);
+    CHECK(status().waiting == 3 && status().replaced == 1 && status().waiting_ms == 23000);
+}
+
+/* The receiver has the note, but the flash won't delete it. */
+static void test_stuck(void)
+{
+    set_up();
+    CHECK(record_ms(1000, true) && record_ms(2000, true));
+    answer(200);
+    answer(0);
+    s_flash_stuck = true;
+    CHECK(send_all(s_buf, &s_backoff) == 15000 && s_requests == 2);   /* the other one still gets its try */
+    CHECK(status().delivered == 0 && status().waiting == 2);
+    s_answers_n = s_requests = 0;
+    answer(200);
+    CHECK(send_all(s_buf, &s_backoff) == 15000 && s_requests == 1);   /* not sent a second time */
+    CHECK(strstr(s_http.headers, "Ms: 2000") && status().delivered == 0 && status().send == MUSE_NOTES_STUCK);
+    s_flash_stuck = false;
+    s_wifi = false;   /* deleting needs none */
+    CHECK(send_all(s_buf, &s_backoff) == portMAX_DELAY && s_requests == 1);
+    CHECK(status().delivered == 2 && status().waiting == 0 && status().send == MUSE_NOTES_IDLE);
+    mount();
+    CHECK(status().waiting == 0);
+}
+
+static void test_home_only(void)
+{
+    static const struct { const char *address; bool home; } cases[] = {
+        { "10.1.2.3", true }, { "172.16.0.9", true }, { "172.31.255.1", true }, { "192.168.0.7", true },
+        { "169.254.3.4", true }, { "fe80::1", true }, { "fd12:3456::1", true },
+        { NULL, false }, { "8.8.8.8", false }, { "172.15.0.1", false }, { "172.32.0.1", false }, { "192.169.0.1", false },
+        { "100.64.0.1", false }, { "0.0.0.0", false }, { "2001:db8::1", false }, { "::ffff:8.8.8.8", false },
+    };
+    set_up();
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        s_address = cases[i].address;
+        CHECK(record_ms(1000, true));
+        s_answers_n = s_requests = 0;
+        answer(200);
+        send_all(s_buf, &s_backoff);
+        if (s_requests != cases[i].home || status().waiting != !cases[i].home) {
+            fprintf(stderr, "case %zu\n", i);
+            exit(1);
+        }
+        muse_note_info_t n;
+        if (!cases[i].home) {
+            CHECK(status().send == MUSE_NOTES_UNREACHABLE && next_note(0, &n) && delete_note(n.seq));
+        }
+    }
+}
+
+/* Against the real receiver: test_muse_notes.py passes the requests on, and has its own checks. */
+static void test_wire(void)
+{
+    s_wire = true;
+    set_up();
+    s_now = 1798803960;
+    CHECK(record_ms(7300, true));
+    send_all(s_buf, &s_backoff);
+    CHECK(status().delivered == 1 && status().waiting == 0);
+    /* Stored, but the answer gets lost: it comes again. */
+    CHECK(record_ms(2000, true));
+    send_all(s_buf, &s_backoff);
+    CHECK(status().waiting == 1 && status().send == MUSE_NOTES_UNREACHABLE);
+    send_all(s_buf, &s_backoff);
+    CHECK(status().delivered == 2 && status().waiting == 0);
+    /* Without a clock, and with a piece missing. */
+    s_now = 12;
+    s_opus.fails = true;
+    CHECK(record_ms(1000, true) == MUSE_NOTE_SAVED_PART);
+    s_opus.fails = false;
+    send_all(s_buf, &s_backoff);
+    CHECK(status().delivered == 3);
+    /* The token has changed on the other side. */
+    CHECK(record_ms(1000, true));
+    send_all(s_buf, &s_backoff);
+    CHECK(status().waiting == 1 && status().send == MUSE_NOTES_DENIED && s_requests == 5);
+}
+
+static void test_no_room(void)
+{
+    s_in_table = false;
+    s_no_room = true;
+    set_up();
+    CHECK(s_registered == 1 && !status().storage && !muse_notes_begin());
+    CHECK(send_all(s_buf, &s_backoff) == portMAX_DELAY && !s_requests);
 }
 
 static void test_start(void)
@@ -676,14 +870,22 @@ static void test_start(void)
     CHECK(s_clock_started == 1 && status().waiting == 0);
 }
 
+static bool receiver_is(const char *want_url, const char *want_token, const char *want_cert)
+{
+    char url[MUSE_NOTE_URL_MAX + 1], token[MUSE_NOTE_TOKEN_MAX + 1], cert[MUSE_NOTE_CERT_MAX + 1];
+    muse_settings_note_receiver(url, token, cert);
+    return !strcmp(url, want_url) && !strcmp(token, want_token) && !strcmp(cert, want_cert);
+}
+
 static void test_settings(void)
 {
-    char v[MUSE_NOTE_CERT_MAX + 1], big[MUSE_NOTE_CERT_MAX + 2];
+    char big[MUSE_NOTE_CERT_MAX + 2];
     CHECK(muse_settings_init() == ESP_OK);
     CHECK(muse_settings_dictaphone() && !muse_settings_notes_set_up());
     CHECK(muse_settings_set_note_url("http://mac.local/notes") == ESP_ERR_INVALID_ARG);
-    CHECK(muse_settings_set_note_url(URL) == ESP_OK);
+    CHECK(muse_settings_set_note_url(URL) == ESP_ERR_INVALID_STATE);
     CHECK(muse_settings_set_note_token(TOKEN) == ESP_OK);
+    CHECK(muse_settings_set_note_url(URL) == ESP_ERR_INVALID_STATE);
     CHECK(muse_settings_set_note_cert("abc", false) == ESP_OK && muse_settings_set_note_cert("def", true) == ESP_OK);
     memset(big, 'x', sizeof(big) - 1);
     big[sizeof(big) - 1] = '\0';
@@ -691,21 +893,30 @@ static void test_settings(void)
     CHECK(muse_settings_set_note_cert(big + 1, true) == ESP_ERR_INVALID_SIZE);
     CHECK(muse_settings_set_note_token(big) == ESP_ERR_INVALID_SIZE);
     CHECK(muse_settings_set_note_url(big) == ESP_ERR_INVALID_SIZE);
+    CHECK(!muse_settings_notes_set_up());
+    CHECK(muse_settings_set_note_url(URL) == ESP_OK && muse_settings_notes_set_up());
     muse_settings_set_dictaphone(false);
 
     CHECK(muse_settings_init() == ESP_OK);   /* as after a restart */
     CHECK(!muse_settings_dictaphone() && muse_settings_notes_set_up());
-    muse_settings_note_cert(v);
-    CHECK(!strcmp(v, "abcdef"));
-    muse_settings_note_token(v);
-    CHECK(!strcmp(v, TOKEN));
+    CHECK(receiver_is(URL, TOKEN, "abcdef"));
 
-    CHECK(muse_settings_set_note_url("") == ESP_OK);
-    CHECK(muse_settings_init() == ESP_OK && !muse_settings_notes_set_up());
-    muse_settings_note_token(v);
-    CHECK(!v[0]);
-    muse_settings_note_cert(v);
-    CHECK(!v[0]);
+    /* A new receiver comes into use all at once, or not at all. */
+    CHECK(muse_settings_set_note_cert("ghi", false) == ESP_OK && muse_settings_set_note_token("other") == ESP_OK);
+    CHECK(receiver_is(URL, TOKEN, "abcdef"));
+    s_nvs_error = ESP_FAIL;
+    CHECK(muse_settings_set_note_url(URL "/2") == ESP_FAIL && receiver_is(URL, TOKEN, "abcdef"));
+    CHECK(muse_settings_set_note_url("") == ESP_FAIL && receiver_is(URL, TOKEN, "abcdef"));
+    s_nvs_error = ESP_OK;
+    CHECK(muse_settings_init() == ESP_OK && receiver_is(URL, TOKEN, "abcdef"));
+    CHECK(muse_settings_set_note_url(URL "/2") == ESP_OK && receiver_is(URL "/2", TOKEN, "abcdef"));
+    CHECK(muse_settings_set_note_token("other") == ESP_OK && muse_settings_set_note_cert("ghi", false) == ESP_OK);
+    CHECK(muse_settings_set_note_url(URL) == ESP_OK && receiver_is(URL, "other", "ghi"));
+    CHECK(muse_settings_init() == ESP_OK && receiver_is(URL, "other", "ghi"));
+
+    CHECK(muse_settings_set_note_url("") == ESP_OK && receiver_is("", "", ""));
+    CHECK(muse_settings_init() == ESP_OK && !muse_settings_notes_set_up() && receiver_is("", "", ""));
+    CHECK(muse_settings_set_note_url(URL) == ESP_ERR_INVALID_STATE);
 }
 
 int main(int argc, char **argv)
@@ -718,6 +929,11 @@ int main(int argc, char **argv)
         { "replaced", test_replaced_while_sending },
         { "recording", test_recording },
         { "start", test_start },
+        { "full", test_full },
+        { "stuck", test_stuck },
+        { "home_only", test_home_only },
+        { "wire", test_wire },
+        { "no_room", test_no_room },
         { "settings", test_settings },
     };
     for (size_t i = 0; argc > 1 && i < sizeof(tests) / sizeof(tests[0]); i++) {

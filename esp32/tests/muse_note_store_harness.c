@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
 #include "muse_note_store.h"
 
 #define PAYLOAD 4032        /* what a sector holds after its header */
@@ -46,6 +48,14 @@ static uint32_t rnd(uint32_t below)
     return s_rand % below;
 }
 
+static bool s_no_memory;
+
+void *heap_caps_malloc(size_t size, uint32_t caps)
+{
+    (void)caps;
+    return s_no_memory ? NULL : malloc(size);
+}
+
 /* ---- The flash ---- */
 
 /* What the write or erase that the power fails in still does. */
@@ -56,6 +66,7 @@ static uint32_t s_erases[MAX_SECTORS];
 static long s_ops, s_cut_at = -1;   /* writes and erases so far; the one the power fails in */
 static cut_t s_cut;
 static jmp_buf s_power;
+static bool s_deaf;                 /* it takes writes and erases, and does nothing */
 static int s_bad_erase = -1, s_bad_write = -1, s_bad_read = -1;   /* sectors */
 
 static bool cut_reaches(size_t i, size_t len)
@@ -72,6 +83,9 @@ static bool cut_reaches(size_t i, size_t len)
 
 static void power(uint8_t *at, const uint8_t *data, size_t len)
 {
+    if (s_deaf) {
+        return;
+    }
     bool cut = s_ops++ == s_cut_at;
     for (size_t i = 0; i < len; i++) {
         if (!cut || cut_reaches(i, len)) {
@@ -197,7 +211,7 @@ static bool record(uint32_t n, uint32_t bytes)
     volatile uint32_t at = 0;
     CHECK(begin(n));
     append(n, &at, bytes, 120);
-    return muse_note_store_finish();
+    return muse_note_store_finish(true, NULL);
 }
 
 static void check_content(const muse_note_info_t *info)
@@ -269,6 +283,7 @@ static muse_note_stats_t stats(void)
 
 typedef struct {
     uint32_t n, seq, bytes;
+    bool partial;
 } kept_t;
 
 typedef enum { STEP_RECORD, STEP_CANCEL, STEP_DELETE, STEP_RESTART } step_t;
@@ -282,6 +297,7 @@ static struct {
     uint32_t bytes;         /* of the note being recorded, */
     volatile uint32_t at;   /* and how many are in */
     uint32_t ahead;         /* before it */
+    bool keeping;           /* all of it is in: older notes may go now */
     int target;             /* being deleted */
     bool replaced;          /* a note, ever */
 } m;
@@ -305,6 +321,7 @@ static void model_start(uint32_t size)
 /* `wrote`: sectors the step may have started on. */
 static void model_replaced(uint32_t wrote)
 {
+    wrote = m.keeping ? wrote : 0;
     muse_note_info_t oldest;
     bool any = muse_note_store_next(0, &oldest);
     int gone = 0;
@@ -322,7 +339,8 @@ static void model_check(void)
     uint32_t used = 0, ms = 0;
     for (int i = 0; i < m.count; i++) {
         CHECK(muse_note_store_next(info.seq, &info));
-        CHECK(note_of(&info) == m.notes[i].n && info.seq == m.notes[i].seq && info.bytes == m.notes[i].bytes);
+        CHECK(note_of(&info) == m.notes[i].n && info.seq == m.notes[i].seq && info.bytes == m.notes[i].bytes
+              && info.partial == m.notes[i].partial && info.state == MUSE_NOTE_KEPT);
         check_content(&info);
         used += sectors(info.bytes);
         ms += info.ms;
@@ -338,7 +356,8 @@ static void model_add(void)
     muse_note_info_t info = info_of(m.n);
     CHECK(info.seq > m.top_seq && info.ms <= ms_of(m.at));
     m.top_seq = info.seq;
-    m.notes[m.count++] = (kept_t){ .n = m.n, .seq = info.seq, .bytes = info.bytes };
+    m.notes[m.count++] = (kept_t){ .n = m.n, .seq = info.seq, .bytes = info.bytes, .partial = info.partial };
+    CHECK(info.partial == (info.bytes < m.bytes));
 }
 
 static void model_step(void)
@@ -356,6 +375,7 @@ static void model_step(void)
         m.n++;
         m.at = 0;
         m.ahead = stats().ahead;
+        m.keeping = false;
         m.bytes = 1 + rnd((rnd(6) ? total / 2 : total + 2) * PAYLOAD);
         if (!rnd(4)) {
             m.bytes = sectors(m.bytes) * PAYLOAD;
@@ -368,7 +388,8 @@ static void model_step(void)
             muse_note_store_cancel();
             model_replaced(sectors(m.at));
         } else {
-            CHECK(muse_note_store_finish());
+            m.keeping = true;
+            CHECK(muse_note_store_finish(true, NULL));
             model_replaced(sectors(m.at) + !all);
             model_add();
             CHECK(m.notes[m.count - 1].bytes == (fits ? m.bytes : total * PAYLOAD));
@@ -391,10 +412,11 @@ static void model_recover(void)
         model_replaced(sectors(m.at) + 3);   /* the packet that was going in isn't counted in m.at */
         uint32_t last = m.count ? m.notes[m.count - 1].seq : 0;
         bool there = muse_note_store_next(last, &info);
-        /* All but what was waiting for its sector to fill. */
-        CHECK(there || m.step == STEP_CANCEL || m.at <= PAYLOAD);
+        /* All but what was waiting for its sector to fill, or for the note to be kept. */
+        uint32_t safe = m.at < m.ahead + PAYLOAD ? m.at : m.ahead + PAYLOAD;
+        CHECK(there || m.step == STEP_CANCEL || safe <= PAYLOAD);
         if (there) {
-            CHECK(note_of(&info) == m.n && info.bytes <= m.bytes && info.bytes + PAYLOAD >= m.at);
+            CHECK(note_of(&info) == m.n && info.bytes <= m.bytes && info.bytes + PAYLOAD >= safe);
             m.top_seq = info.seq > m.top_seq ? info.seq - 1 : m.top_seq;
             m.at = info.bytes > m.at ? info.bytes : m.at;
             model_add();
@@ -550,7 +572,7 @@ static void test_edges(void)
     uint8_t byte = 0, id[MUSE_NOTE_ID_BYTES] = { 0 };
     muse_note_info_t info;
     /* Before mounting, and on a region too small. */
-    CHECK(!muse_note_store_begin(id, 0) && !muse_note_store_append(&byte, 1, 1) && !muse_note_store_finish());
+    CHECK(!muse_note_store_begin(id, 0) && !muse_note_store_append(&byte, 1, 1) && !muse_note_store_finish(true, NULL));
     CHECK(!muse_note_store_next(0, &info) && !muse_note_store_delete(1) && !muse_note_store_read(1, 0, &byte, 1));
     CHECK(stats().size == 0);
     muse_note_store_cancel();
@@ -558,9 +580,9 @@ static void test_edges(void)
     CHECK(!muse_note_store_mount(&s_flash));
 
     fresh(4);
-    CHECK(!muse_note_store_append(&byte, 1, 1) && !muse_note_store_finish());
+    CHECK(!muse_note_store_append(&byte, 1, 1) && !muse_note_store_finish(true, NULL));
     /* Nothing in it: nothing kept, or even written. */
-    CHECK(begin(1) && !begin(2) && !muse_note_store_finish());
+    CHECK(begin(1) && !begin(2) && !muse_note_store_finish(true, NULL));
     CHECK(s_ops == 0);
     KEPT("");
     /* One byte; a full sector; a byte more. All of it in one go, and in pieces. */
@@ -607,6 +629,73 @@ static void test_interrupted(void)
     KEPT("1 2");
 }
 
+/* Until a note is kept, it takes no other's place, however long it gets. */
+static void test_cancel_when_full(void)
+{
+    fresh(8);
+    CHECK(record(1, 3 * PAYLOAD) && record(2, 3 * PAYLOAD));
+    volatile uint32_t at = 0;
+    CHECK(begin(3) && append(3, &at, 7 * PAYLOAD + 10, 120));
+    CHECK(stats().used == 8 * MUSE_NOTE_SECTOR && stats().ahead == 0 && stats().notes == 2);
+    muse_note_store_cancel();
+    CHECK(stats().replaced == 0);
+    KEPT("1 2");
+    /* Nor does the next one: it has the room the cancelled one had. */
+    CHECK(stats().ahead == 2 * PAYLOAD);
+
+    /* A reset in such a recording leaves the others, and what there was room for. */
+    at = 0;
+    CHECK(begin(4) && append(4, &at, 7 * PAYLOAD + 10, 120));
+    mount();
+    KEPT("1 2 4");
+    CHECK(info_of(4).bytes == 2 * PAYLOAD && info_of(4).partial);
+
+    /* As the others are delivered, their room is used at once. */
+    fresh(8);
+    CHECK(record(1, 3 * PAYLOAD) && record(2, 4 * PAYLOAD));
+    at = 0;
+    CHECK(begin(3) && append(3, &at, 3 * PAYLOAD + 10, 120));
+    CHECK(stats().used == 8 * MUSE_NOTE_SECTOR);
+    CHECK(muse_note_store_delete(info_of(1).seq) && stats().used == 5 * MUSE_NOTE_SECTOR);
+    CHECK(append(3, &at, 4 * PAYLOAD + 10, 120) && stats().used == 8 * MUSE_NOTE_SECTOR);
+    CHECK(muse_note_store_finish(true, NULL) && stats().replaced == 1);
+    KEPT("3");
+    CHECK(info_of(3).bytes == 4 * PAYLOAD + 10 && !info_of(3).partial);
+}
+
+/* What is missing is said, now and after a restart. */
+static void test_partial(void)
+{
+    fresh(8);
+    muse_note_info_t info;
+    volatile uint32_t at = 0;
+    CHECK(begin(1) && append(1, &at, PAYLOAD + 10, 120) && muse_note_store_finish(true, &info));
+    CHECK(!info.partial && note_of(&info) == 1);
+    at = 0;
+    CHECK(begin(2) && append(2, &at, PAYLOAD + 10, 120) && muse_note_store_finish(false, &info));
+    CHECK(info.partial && info.bytes == PAYLOAD + 10 && stats().partial == 1);
+    at = 0;
+    CHECK(begin(3) && append(3, &at, PAYLOAD + 10, 120));
+    mount();
+    CHECK(!info_of(1).partial && info_of(2).partial && info_of(3).partial && stats().partial == 2);
+
+    /* The flash fails in the last sector, or memory for the sectors that wait runs out. */
+    fresh(8);
+    s_bad_write = 1;
+    at = 0;
+    CHECK(begin(4) && append(4, &at, PAYLOAD + 10, 120) && muse_note_store_finish(true, &info));
+    CHECK(info.partial && info.bytes == PAYLOAD);
+    fresh(4);
+    CHECK(record(5, 2 * PAYLOAD));
+    at = 0;
+    CHECK(begin(6) && append(6, &at, 3 * PAYLOAD + 10, 120));
+    s_no_memory = true;
+    CHECK(!append(6, &at, 4 * PAYLOAD + 10, 120) && muse_note_store_finish(true, &info));
+    s_no_memory = false;
+    CHECK(info.partial && info.bytes == 3 * PAYLOAD);
+    KEPT("6");
+}
+
 /* One that fills the whole flash takes every other note, but never its own start. */
 static void test_too_long(void)
 {
@@ -616,7 +705,7 @@ static void test_too_long(void)
     CHECK(begin(3) && !append(3, &at, 9 * PAYLOAD, 100));
     uint8_t byte = 0;
     CHECK(!muse_note_store_append(&byte, 1, 1));   /* and it stays failed */
-    CHECK(muse_note_store_finish());
+    CHECK(muse_note_store_finish(true, NULL));
     CHECK(stats().replaced == 2 && stats().notes == 1 && stats().ahead == 0);
     CHECK(info_of(3).bytes == 4 * PAYLOAD);
     KEPT("3");
@@ -669,7 +758,7 @@ static void test_bad_flash(void)
         *(erase ? &s_bad_erase : &s_bad_write) = 2;
         /* The note ends before the sector that fails. */
         volatile uint32_t at = 0;
-        CHECK(begin(1) && !append(1, &at, 4 * PAYLOAD, 100) && muse_note_store_finish());
+        CHECK(begin(1) && !append(1, &at, 4 * PAYLOAD, 100) && muse_note_store_finish(true, NULL));
         CHECK(info_of(1).bytes == 2 * PAYLOAD);
         KEPT("1");
         /* After a restart that sector is next again. It costs one note, not every note. */
@@ -678,7 +767,7 @@ static void test_bad_flash(void)
         /* Not even the last sector. */
         *(erase ? &s_bad_erase : &s_bad_write) = 4;
         at = 0;
-        CHECK(begin(4) && append(4, &at, 200, 100) && !muse_note_store_finish());
+        CHECK(begin(4) && append(4, &at, 200, 100) && !muse_note_store_finish(true, NULL));
         KEPT("1 3");
     }
 
@@ -688,12 +777,28 @@ static void test_bad_flash(void)
     s_bad_write = 0;
     CHECK(muse_note_store_delete(info_of(1).seq));
     KEPT("2 3");
-    /* If that fails too, it's gone until the restart, and the caller knows. */
+    /* If that fails too, the caller knows, and can try again. */
     s_bad_write = s_bad_erase = 1;
     CHECK(!muse_note_store_delete(info_of(2).seq));
-    CHECK(strcmp(kept(), "3") == 0);
+    CHECK(strcmp(kept(), "2 3") == 0 && info_of(2).state == MUSE_NOTE_DELIVERED);
+    s_bad_write = s_bad_erase = -1;
+    CHECK(muse_note_store_delete(info_of(2).seq));
+    KEPT("3");
+    /* A flash that says it wrote the mark, but didn't. */
+    s_deaf = true;
+    CHECK(!muse_note_store_delete(info_of(3).seq) && info_of(3).state == MUSE_NOTE_DELIVERED);
+    s_deaf = false;
     mount();
-    KEPT("2 3");
+    KEPT("3");
+    /* The same for a cancelled note that is partly in flash. */
+    volatile uint32_t at = 0;
+    CHECK(begin(4) && append(4, &at, PAYLOAD + 10, 120));
+    s_deaf = true;
+    muse_note_store_cancel();
+    CHECK(!muse_note_store_delete(info_of(4).seq) && info_of(4).state == MUSE_NOTE_CANCELLED);
+    s_deaf = false;
+    CHECK(muse_note_store_delete(info_of(4).seq));
+    KEPT("3");
 }
 
 int main(int argc, char **argv)
@@ -712,6 +817,8 @@ int main(int argc, char **argv)
         { "edges", test_edges },
         { "interrupted", test_interrupted },
         { "too_long", test_too_long },
+        { "cancel_when_full", test_cancel_when_full },
+        { "partial", test_partial },
         { "garbage", test_garbage },
         { "bad_flash", test_bad_flash },
     };

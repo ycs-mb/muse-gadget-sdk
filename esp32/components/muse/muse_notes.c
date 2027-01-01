@@ -35,6 +35,7 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "lwip/netdb.h"
 #include "mbedtls/base64.h"
 #include "opus.h"
 
@@ -86,7 +87,8 @@ static StreamBufferHandle_t s_pcm;
 static SemaphoreHandle_t s_done;            /* the recorder has finished with a note */
 static uint8_t s_id[MUSE_NOTE_ID_BYTES];
 static int64_t s_recorded_at;
-static volatile bool s_stop, s_keep, s_saved;
+static volatile bool s_stop, s_keep, s_whole;
+static volatile muse_notes_saved_t s_saved;
 static size_t s_dropped;                    /* samples the recorder was too slow for */
 
 static struct {
@@ -129,6 +131,7 @@ static void unlock(void)
     portENTER_CRITICAL(&s_mux);
     s_status.waiting = st.notes;
     s_status.waiting_ms = st.ms;
+    s_status.partial = st.partial;
     s_status.used_pct = st.size ? (int)((uint64_t)st.used * 100 / st.size) : 0;
     s_status.replaces_oldest = st.notes && st.ahead < FULL_NOTE_BYTES;
     s_status.replaced = st.replaced;
@@ -147,6 +150,7 @@ static void mount(void)
             ESP_LOGE(TAG, "no room in flash for notes (%s)", esp_err_to_name(err));
             return;
         }
+        /* IDF has checked that it's on the chip and overlaps nothing in the table. */
         ESP_LOGI(TAG, "not in the partition table: using 4 MB at 0x%x", PARTITION_AT);
     }
     muse_note_flash_t flash = {
@@ -195,8 +199,8 @@ static bool encode_frame(void)
     return muse_ogg_packet(&s_rec->ogg, packet, (size_t)n, OGG_SAMPLES(FRAME));
 }
 
-/* Records until muse_notes_end(). True if the whole note is in flash. */
-static bool record_note(void)
+/* Records until muse_notes_end(). */
+static muse_notes_saved_t record_note(void)
 {
     opus_encoder_ctl(s_rec->opus, OPUS_RESET_STATE);
     s_rec->samples = s_rec->encoded = 0;
@@ -228,7 +232,7 @@ static bool record_note(void)
         muse_note_store_cancel();
         unlock();
         ESP_LOGI(TAG, "note dropped");
-        return true;
+        return MUSE_NOTE_NOT_SAVED;
     }
     /* The rest, and silence until the encoder has let go of all of it. */
     s_rec->samples += have / sizeof(int16_t);
@@ -238,15 +242,17 @@ static bool record_note(void)
         have = 0;
     }
     ok = ok && muse_ogg_end(&s_rec->ogg, OGG_SAMPLES((uint64_t)s_rec->samples));
+    muse_note_info_t kept;
     lock();
-    ok = muse_note_store_finish() && ok;
+    bool any = muse_note_store_finish(ok && s_whole && !s_dropped, &kept);
     unlock();
+    muse_notes_saved_t saved = !any ? MUSE_NOTE_NOT_SAVED : kept.partial ? MUSE_NOTE_SAVED_PART : MUSE_NOTE_SAVED;
     unsigned ms = s_rec->samples / (MUSE_AUDIO_RATE / 1000);
     ESP_LOGI(TAG, "note %s: %u.%u s, encoder %u%% of a core, flash %u ms, %u samples lost, %u bytes of stack left",
-             ok ? "saved" : "NOT ALL SAVED", ms / 1000, ms / 100 % 10,
+             saved == MUSE_NOTE_SAVED ? "saved" : any ? "SAVED IN PART" : "NOT SAVED", ms / 1000, ms / 100 % 10,
              (unsigned)(s_rec->encode_us / 10 / (ms ? ms : 1)), (unsigned)(s_rec->store_us / 1000),
              (unsigned)s_dropped, (unsigned)uxTaskGetStackHighWaterMark(NULL));
-    return ok;
+    return saved;
 }
 
 static void recorder_task(void *arg)
@@ -285,8 +291,9 @@ void muse_notes_audio(const int16_t *pcm, size_t frames)
     xStreamBufferSend(s_pcm, pcm, len, 0);
 }
 
-bool muse_notes_end(bool keep)
+muse_notes_saved_t muse_notes_end(bool keep, bool whole)
 {
+    s_whole = whole;
     s_keep = keep;
     s_stop = true;
     xSemaphoreTake(s_done, portMAX_DELAY);
@@ -324,21 +331,21 @@ static void id_text(const muse_note_info_t *n, char out[2 * MUSE_NOTE_ID_BYTES +
     }
 }
 
-static void set_headers(esp_http_client_handle_t c, const muse_note_info_t *n, const char *id)
+static void set_headers(esp_http_client_handle_t c, const muse_note_info_t *n, const char *id, const char *token)
 {
-    char v[8 + MUSE_NOTE_TOKEN_MAX + 1] = "Bearer ";   /* the client keeps copies */
-    muse_settings_note_token(v + strlen(v));
+    char v[8 + MUSE_NOTE_TOKEN_MAX + 1];   /* the client keeps copies */
+    snprintf(v, sizeof(v), "Bearer %s", token);
     esp_http_client_set_header(c, "Authorization", v);
     esp_http_client_set_header(c, "Content-Type", "audio/ogg");
     esp_http_client_set_header(c, "X-Note-Id", id);
     snprintf(v, sizeof(v), "%u", (unsigned)n->ms);
     esp_http_client_set_header(c, "X-Note-Duration-Ms", v);
     if (n->recorded_at) {
-        time_t t = (time_t)n->recorded_at;
-        struct tm tm;
-        gmtime_r(&t, &tm);
-        strftime(v, sizeof(v), "%Y-%m-%dT%H:%M:%SZ", &tm);
-        esp_http_client_set_header(c, "X-Note-Recorded-At", v);
+        snprintf(v, sizeof(v), "%lld", (long long)n->recorded_at);
+        esp_http_client_set_header(c, "X-Note-Timestamp", v);
+    }
+    if (n->partial) {
+        esp_http_client_set_header(c, "X-Note-Partial", "1");
     }
 }
 
@@ -378,7 +385,7 @@ static muse_notes_send_t judge(int status, const char *answer, int len, const ch
     case 200:
     case 201: {
         cJSON *root = len > 0 ? cJSON_ParseWithLength(answer, (size_t)len) : NULL;
-        const cJSON *got = cJSON_GetObjectItem(root, "id");
+        const cJSON *got = cJSON_GetObjectItem(root, "note_id");
         bool ours = cJSON_IsString(got) && !strcmp(got->valuestring, id);
         cJSON_Delete(root);
         return ours ? MUSE_NOTES_IDLE : MUSE_NOTES_UNREACHABLE;
@@ -401,16 +408,57 @@ static muse_notes_send_t judge(int status, const char *answer, int len, const ch
     }
 }
 
+static bool private_address(const struct sockaddr *a)
+{
+    if (a->sa_family == AF_INET) {
+        uint32_t ip = ntohl(((const struct sockaddr_in *)a)->sin_addr.s_addr);
+        return ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 || ip >> 16 == 0xa9fe;
+    }
+    if (a->sa_family == AF_INET6) {
+        const uint8_t *ip = (const uint8_t *)&((const struct sockaddr_in6 *)a)->sin6_addr;
+        return (ip[0] & 0xfe) == 0xfc || (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80);
+    }
+    return false;
+}
+
+/* Notes stay on the home network: not even the right certificate is called at a public address. */
+static bool at_home(const char *url)
+{
+    char host[MUSE_NOTE_URL_MAX + 1];
+    const char *from = url + strlen("https://");
+    bool v6 = from[0] == '[';
+    from += v6;
+    size_t len = strcspn(from, v6 ? "]" : ":/?#");
+    memcpy(host, from, len);
+    host[len] = '\0';
+    struct addrinfo hints = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM }, *found = NULL;
+    if (getaddrinfo(host, NULL, &hints, &found) != 0 || !found) {
+        ESP_LOGW(TAG, "%s not found on this network", host);
+        return false;
+    }
+    bool ok = true;
+    for (const struct addrinfo *a = found; a; a = a->ai_next) {
+        ok = ok && private_address(a->ai_addr);
+    }
+    freeaddrinfo(found);
+    if (!ok) {
+        ESP_LOGE(TAG, "%s isn't an address on a home network: nothing is sent there", host);
+    }
+    return ok;
+}
+
 /* One request with a note in it. Returns MUSE_NOTES_IDLE once the receiver has the note. */
 static muse_notes_send_t post_note(const muse_note_info_t *n, char *buf)
 {
-    char url[MUSE_NOTE_URL_MAX + 1], id[2 * MUSE_NOTE_ID_BYTES + 1];
+    char url[MUSE_NOTE_URL_MAX + 1], token[MUSE_NOTE_TOKEN_MAX + 1], id[2 * MUSE_NOTE_ID_BYTES + 1];
     unsigned char der[MUSE_NOTE_CERT_MAX * 3 / 4 + 1];
     size_t der_len = 0;
-    muse_settings_note_url(url);
-    muse_settings_note_cert(buf);
+    muse_settings_note_receiver(url, token, buf);
     if (mbedtls_base64_decode(der, sizeof(der), &der_len, (const unsigned char *)buf, strlen(buf)) != 0) {
         ESP_LOGW(TAG, "the receiver's certificate isn't base64");
+        return MUSE_NOTES_UNREACHABLE;
+    }
+    if (!at_home(url)) {
         return MUSE_NOTES_UNREACHABLE;
     }
     esp_http_client_config_t cfg = {
@@ -428,7 +476,7 @@ static muse_notes_send_t post_note(const muse_note_info_t *n, char *buf)
         return MUSE_NOTES_UNREACHABLE;
     }
     id_text(n, id);
-    set_headers(c, n, id);
+    set_headers(c, n, id, token);
     muse_notes_send_t result = MUSE_NOTES_UNREACHABLE;
     int status = 0;
     int64_t t0 = esp_timer_get_time();
@@ -453,6 +501,21 @@ static muse_notes_send_t post_note(const muse_note_info_t *n, char *buf)
     return result;
 }
 
+static bool still_there(uint32_t seq)
+{
+    muse_note_info_t n;
+    return next_note(seq - 1, &n) && n.seq == seq;
+}
+
+/* False: the flash won't let go of the note. */
+static bool delete_note(uint32_t seq)
+{
+    lock();
+    bool gone = muse_note_store_delete(seq);
+    unlock();
+    return gone || !still_there(seq);   /* or a newer note took its place meanwhile */
+}
+
 /* Gives every note one try, oldest first. Returns how long to wait before the next. */
 static TickType_t send_all(char *buf, uint32_t *backoff_ms)
 {
@@ -460,23 +523,29 @@ static TickType_t send_all(char *buf, uint32_t *backoff_ms)
     uint32_t after = 0;
     muse_notes_send_t state = MUSE_NOTES_IDLE;
     while (next_note(after, &n)) {
-        if (!muse_settings_notes_set_up() || !muse_wifi_connected()) {
+        /* One that had only to be deleted isn't sent a second time. */
+        bool send = n.state == MUSE_NOTE_KEPT;
+        if (send && (!muse_settings_notes_set_up() || !muse_wifi_connected())) {
             set_send(muse_settings_notes_set_up() ? MUSE_NOTES_NO_WIFI : MUSE_NOTES_NOT_SET, 0);
             return portMAX_DELAY;   /* muse_notes_retry() says when that changes */
         }
-        muse_notes_send_t r = post_note(&n, buf);
+        muse_notes_send_t r = send ? post_note(&n, buf) : MUSE_NOTES_IDLE;
         if (r == MUSE_NOTES_IDLE) {
-            lock();
-            muse_note_store_delete(n.seq);
-            unlock();
-            portENTER_CRITICAL(&s_mux);
-            s_status.delivered++;
-            portEXIT_CRITICAL(&s_mux);
-            *backoff_ms = BACKOFF_MIN_MS;
+            if (send) {
+                *backoff_ms = BACKOFF_MIN_MS;
+            }
+            if (delete_note(n.seq)) {
+                portENTER_CRITICAL(&s_mux);
+                s_status.delivered += n.state != MUSE_NOTE_CANCELLED;
+                portEXIT_CRITICAL(&s_mux);
+            } else {
+                ESP_LOGE(TAG, "the flash won't delete note %u", (unsigned)n.seq);
+                state = MUSE_NOTES_STUCK;
+            }
+            after = n.seq;
         } else if (r == MUSE_NOTES_REFUSED) {
             /* On to the next. There's nothing to say of one that is gone. */
-            muse_note_info_t kept;
-            if (next_note(n.seq - 1, &kept) && kept.seq == n.seq) {
+            if (still_there(n.seq)) {
                 state = r;
             }
             after = n.seq;

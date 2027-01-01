@@ -42,7 +42,6 @@ class NoteStoreTest(unittest.TestCase):
                    "-I", str(ROOT / "components" / "muse"),
                    str(ROOT / "tests" / "muse_note_store_harness.c"),
                    str(ROOT / "components" / "muse" / "muse_note_store.c"),
-                   str(ROOT / "simulator" / "src" / "sim_platform.c"),
                    "-lm", "-lpthread", "-o", str(cls.binary)]
         # Without the sanitizers' runtimes, plain.
         proc = subprocess.run([*command, "-fsanitize=address,undefined", "-fno-sanitize-recover=all"],
@@ -76,6 +75,13 @@ class NoteStoreTest(unittest.TestCase):
 
     def test_interrupted(self) -> None:
         self.run_test("interrupted")
+
+    def test_cancel_when_full(self) -> None:
+        """Recording alone pushes no other note out; keeping the recording does."""
+        self.run_test("cancel_when_full")
+
+    def test_partial(self) -> None:
+        self.run_test("partial")
 
     def test_too_long(self) -> None:
         self.run_test("too_long")

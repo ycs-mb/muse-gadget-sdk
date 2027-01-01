@@ -53,6 +53,7 @@
 typedef struct {
     bool dictaphone;
     bool details;          /* not while recording or answering: only the mode then */
+    bool line;             /* the status line; in Ask Muse mode just to say a note arrived */
     bool storage;
     bool tick;             /* a note has just arrived */
     int waiting;
@@ -262,6 +263,10 @@ static void describe_status(const muse_notes_status_t *n, view_t *v)
             text = "MAC REFUSED NOTE";
             v->status_color = COLOR_DANGER;
             break;
+        case MUSE_NOTES_STUCK:
+            text = "SENT, CAN'T DELETE";
+            v->status_color = COLOR_DANGER;
+            break;
         default:
             text = "NOTE SAVED";
             break;
@@ -274,9 +279,7 @@ static void describe(muse_mode_t mode, float now, view_t *v)
 {
     memset(v, 0, sizeof(*v));   /* compared as a whole, padding and all */
     v->dictaphone = muse_settings_dictaphone();
-    v->details = v->dictaphone && mode != MUSE_MODE_LISTENING && mode != MUSE_MODE_THINKING
-                 && mode != MUSE_MODE_SPEAKING;
-    if (!v->details) {
+    if (mode == MUSE_MODE_LISTENING || mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) {
         return;   /* and what has changed is shown once there's room again */
     }
     muse_notes_status_t n;
@@ -291,6 +294,14 @@ static void describe(muse_mode_t mode, float now, view_t *v)
     }
     v->storage = n.storage;
     v->tick = now - s_delivered_t < DELIVERED_S;
+    v->details = v->dictaphone;
+    v->line = v->details || v->tick;
+    if (!v->details) {
+        if (v->tick) {
+            describe_status(&n, v);
+        }
+        return;
+    }
     v->waiting = n.waiting;
     v->used_pct = LV_CLAMP(0, n.used_pct, 100);
     unsigned secs = (unsigned)((n.waiting_ms + 500) / 1000);
@@ -306,6 +317,9 @@ static void describe(muse_mode_t mode, float now, view_t *v)
     } else if (n.storage && n.replaces_oldest) {
         strlcpy(v->warning, "FULL: OLDEST WILL BE REPLACED", sizeof(v->warning));
         v->warning_color = COLOR_WARN;
+    } else if (n.partial) {
+        strlcpy(v->warning, n.partial == 1 ? "A NOTE IS INCOMPLETE" : "SOME NOTES ARE INCOMPLETE", sizeof(v->warning));
+        v->warning_color = COLOR_WARN;
     }
 }
 
@@ -317,12 +331,16 @@ static void show(const view_t *v)
         lv_obj_set_style_bg_color(s_mode, lv_color_hex(mode_color), 0);
     }
     if (s_card) {
-        set_visible(s_card, v->details);
+        set_visible(s_card, v->line);
     }
     set_visible(s_notes, v->details && v->storage && (v->waiting || v->tick));
     set_visible(s_store, v->details && v->storage);
-    set_visible(s_status, v->details);
+    set_visible(s_status, v->line);
     set_visible(s_warning, v->warning[0]);
+    if (v->line) {
+        set_text(s_status, v->status);
+        set_color(s_status, v->status_color);
+    }
     if (!v->details) {
         return;
     }
@@ -352,8 +370,6 @@ static void show(const view_t *v)
         lv_obj_set_style_bg_color(s_fill, lv_color_hex(tight ? COLOR_WARN : COLOR_ACCENT), 0);
     }
 
-    set_text(s_status, v->status);
-    set_color(s_status, v->status_color);
     if (v->warning[0]) {
         set_text(s_warning, v->warning);
         set_color(s_warning, v->warning_color);

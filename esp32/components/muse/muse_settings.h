@@ -96,9 +96,15 @@ void muse_settings_set_dictaphone(bool on);
 /* The receiver (DICTAPHONE.md). All three are needed; the certificate is the base64 inside its PEM. */
 bool muse_settings_notes_set_up(void);
 void muse_settings_note_url(char out[MUSE_NOTE_URL_MAX + 1]);
-void muse_settings_note_token(char out[MUSE_NOTE_TOKEN_MAX + 1]);
-void muse_settings_note_cert(char out[MUSE_NOTE_CERT_MAX + 1]);
-/* https:// only. An empty URL forgets the token and certificate too. */
-esp_err_t muse_settings_set_note_url(const char *url);
+/* All three as they belong together. */
+void muse_settings_note_receiver(char url[MUSE_NOTE_URL_MAX + 1], char token[MUSE_NOTE_TOKEN_MAX + 1],
+                                 char cert[MUSE_NOTE_CERT_MAX + 1]);
+/*
+ * A new token and certificate wait in RAM for the URL, which saves all three at once and puts them
+ * into use; one not given keeps its value. So a change cut short leaves the receiver as it was.
+ */
 esp_err_t muse_settings_set_note_token(const char *token);
 esp_err_t muse_settings_set_note_cert(const char *base64, bool append);
+/* https:// only. Empty: forgets all three. ESP_ERR_INVALID_STATE: the token or certificate is missing.
+ * Another error is from saving, and nothing has changed. */
+esp_err_t muse_settings_set_note_url(const char *url);
