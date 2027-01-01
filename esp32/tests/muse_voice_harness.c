@@ -19,7 +19,8 @@
  * argument is what the input task posts once that many 20 ms chunks have gone by
  * ("sleep" puts Muse to sleep instead); any other argument is how Hatch takes the
  * next note (outcome_t), and the ones after those are answered. Prints what
- * reached Hatch. */
+ * reached Hatch. Built with CONFIG_MUSE_DICTAPHONE, "dictate" is that mode, and
+ * it prints what became of the notes instead. */
 #include <setjmp.h>
 
 /* Time goes by in chunks, as fast as the loop runs. */
@@ -33,7 +34,11 @@ static void script_delay(int ms);
 
 #include "../components/muse/muse_voice.c"
 
+#if CONFIG_MUSE_DICTAPHONE
+#define RUN_CHUNKS 18000  /* 6 minutes */
+#else
 #define RUN_CHUNKS 6000   /* 2 minutes */
+#endif
 #define CHUNK_MS 20
 
 typedef enum {
@@ -130,6 +135,34 @@ int muse_settings_volume(void) { return 0; }
 int muse_settings_mic_gain(void) { return 0; }
 void muse_text_to_ascii(char *s, size_t cap) { (void)s; (void)cap; }
 
+#if CONFIG_MUSE_DICTAPHONE
+static bool s_dictaphone, s_storage = true, s_recording;
+static size_t s_note_frames;
+static int s_kept, s_dropped;
+static char s_caption[MUSE_CAPTION_MAX];
+
+bool muse_settings_dictaphone(void) { return s_dictaphone; }
+bool muse_notes_sending(void) { return false; }
+bool muse_notes_begin(void)
+{
+    s_note_frames = 0;
+    return s_recording = s_storage;
+}
+void muse_notes_audio(const int16_t *pcm, size_t frames)
+{
+    (void)pcm;
+    s_note_frames += s_recording ? frames : 0;
+}
+bool muse_notes_end(bool keep)
+{
+    uint32_t v = UINT32_MAX;
+    muse_state_caption(s_caption, sizeof(s_caption), &v);   /* the last one while recording */
+    s_recording = false;
+    *(keep ? &s_kept : &s_dropped) += 1;
+    return true;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static const char *const names[] = {
@@ -139,6 +172,10 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         char *at = strchr(argv[i], '@');
         if (!at) {
+#if CONFIG_MUSE_DICTAPHONE
+            s_dictaphone |= !strcmp(argv[i], "dictate");
+            s_storage &= strcmp(argv[i], "nowhere") != 0;
+#endif
             for (size_t o = 0; o < sizeof(OUTCOMES) / sizeof(OUTCOMES[0]); o++) {
                 if (!strcmp(argv[i], OUTCOMES[o])) {
                     s_outcomes[outcomes_n++] = (outcome_t)o;
@@ -165,6 +202,17 @@ int main(int argc, char **argv)
     if (!setjmp(s_over)) {
         voice_task(NULL);
     }
+#if CONFIG_MUSE_DICTAPHONE
+    if (s_dictaphone) {
+        char now[MUSE_CAPTION_MAX];
+        uint32_t v = UINT32_MAX;
+        muse_state_caption(now, sizeof(now), &v);
+        printf("kept=%d dropped=%d ms=%zu hatch=%d locked=%d idle=%d [%s] [%s]\n", s_kept, s_dropped,
+               s_note_frames / 16, s_begun, muse_state_recording_locked(), muse_state_mode(NULL) == MUSE_MODE_IDLE,
+               s_caption, now);
+        return 0;
+    }
+#endif
     printf("begun=%d sent=%d cancelled=%d locked=%d kept=%d idle=%d\n", s_begun, s_ended, s_cancelled,
            muse_state_recording_locked(), s_held_count + (s_rec != NULL), muse_state_mode(NULL) == MUSE_MODE_IDLE);
     return 0;

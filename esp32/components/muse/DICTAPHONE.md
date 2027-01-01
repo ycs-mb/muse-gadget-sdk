@@ -55,7 +55,11 @@ The receiver answers once the note is safely stored:
 | anything else, or no answer | keeps the note and waits |
 
 A wait starts at 15 seconds and doubles up to 10 minutes. A new note, Wi-Fi
-coming back or the screen waking ends it.
+coming back or the screen waking ends it. Each step of a request may take the
+receiver 10 seconds.
+
+Read the whole note before answering, also to say no: if the receiver hangs up
+halfway, its answer may be lost and the screen says it's unreachable.
 
 The same note can come twice: the answer may get lost after the note was
 stored. The receiver must answer a repeated ID with 200 and the same body, and
@@ -85,6 +89,9 @@ They are never part of a build or a release. With the device on a USB cable:
 python3 tools/muse/note_setup.py --url https://<name>.local:8443/notes \
   --token-file token.txt --cert cert.pem
 ```
+
+`--check` instead prints how the notes are doing and what the last try came to,
+and `--forget` forgets the receiver but keeps the notes.
 
 The same settings can be written over phone setup Bluetooth: `note.url=`,
 `note.token=`, then `note.cert=` and `note.cert+=` with the certificate's base64

@@ -41,6 +41,7 @@
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
+#include "muse_notes.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
@@ -116,6 +117,9 @@ static void set_asleep(bool asleep, const char *why)
         }
         if (!asleep && !muse_wifi_connected()) {
             muse_wifi_apply();   /* the screen says reconnecting: don't sit out the backoff */
+        }
+        if (!asleep) {
+            muse_notes_retry();
         }
     }
 }
@@ -350,8 +354,7 @@ static bool update_power(void)
  * Low power for WIFI_NAP_MS: Wi-Fi off, since keeping it associated costs
  * more than the rest of the chip. It rejoins when the screen wakes or USB
  * power arrives; meanwhile nothing reaches the device over the network.
- * Not while a voice note recorded offline waits to go (for a while) or an
- * update downloads. Returns true while napping.
+ * Not while a note waits to go (for a while) or an update downloads. Returns true while napping.
  */
 static bool update_wifi_nap(TickType_t now, bool paused)
 {
@@ -364,7 +367,7 @@ static bool update_wifi_nap(TickType_t now, bool paused)
         s_nap_now = false;
         muse_state_set_as_if_battery(false);
     }
-    bool nap = paused && !muse_voice_notes_waiting() && !muse_link_updating()
+    bool nap = paused && !muse_voice_notes_waiting() && !muse_notes_busy() && !muse_link_updating()
                && (s_nap_now || (s_cpu_low && now - low_since >= pdMS_TO_TICKS(WIFI_NAP_MS)));
     if (nap != napping) {
         napping = nap;
@@ -638,6 +641,27 @@ static bool console_command(char *line, bool whole)
         s_nap_now = true;
         return true;
     }
+#if CONFIG_MUSE_DICTAPHONE
+    if (!strcmp(line, "notes")) {
+        static const char *const sends[] = {
+            [MUSE_NOTES_IDLE] = "idle",
+            [MUSE_NOTES_NOT_SET] = "not set up",
+            [MUSE_NOTES_SENDING] = "sending",
+            [MUSE_NOTES_NO_WIFI] = "no wifi",
+            [MUSE_NOTES_UNREACHABLE] = "unreachable",
+            [MUSE_NOTES_DENIED] = "denied",
+            [MUSE_NOTES_REFUSED] = "refused",
+        };
+        muse_notes_status_t n;
+        muse_notes_status(&n);
+        printf("@notes {\"storage\":%s,\"set_up\":%s,\"send\":\"%s\",\"waiting\":%d,\"waiting_ms\":%u,"
+               "\"used_pct\":%d,\"delivered\":%u,\"replaced\":%u}\n",
+               n.storage ? "true" : "false", muse_settings_notes_set_up() ? "true" : "false", sends[n.send],
+               n.waiting, (unsigned)n.waiting_ms, n.used_pct, (unsigned)n.delivered, (unsigned)n.replaced);
+        fflush(stdout);
+        return true;
+    }
+#endif
     if (!strncmp(line, "face=", 5)) {
         set_face(line + 5);
         return true;
@@ -672,9 +696,10 @@ static bool console_command(char *line, bool whole)
  * the BLE CMD characteristic, or one of the console's own: "status" prints
  * the device's state, "power" the battery meter (muse_battery.h) and
  * "power.reset" starts it over, "nap" sleeps and leaves Wi-Fi at once (as
- * two minutes asleep on battery would; 'w' rejoins), "face=" shows a face
- * (see set_face), and "chat=" sends a typed message to Hatch (see chat_line
- * and tools/muse/chat.py).
+ * two minutes asleep on battery would; 'w' rejoins), "notes" prints how the
+ * dictaphone's notes are doing, "face=" shows a face (see set_face), and
+ * "chat=" sends a typed message to Hatch (see chat_line and
+ * tools/muse/chat.py).
  */
 static void serial_task(void *arg)
 {

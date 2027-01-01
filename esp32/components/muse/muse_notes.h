@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 /*
  * Dictaphone notes (CONFIG_MUSE_DICTAPHONE, CGOTCHI-22): records speech as Opus
@@ -30,9 +31,6 @@
  */
 
 #define MUSE_NOTE_MAX_SECS (5 * 60)
-
-/* Finds the notes kept from before and starts sending them. Call once, with settings loaded. */
-esp_err_t muse_notes_start(void);
 
 /* ---- Recording (voice task only) ---- */
 
@@ -70,7 +68,20 @@ typedef struct {
 /* Cheap and safe from any task. */
 void muse_notes_status(muse_notes_status_t *out);
 
-/* A note is on its way, or a recent one is waiting: stay on Wi-Fi with the screen off. */
+/* ---- For the rest of the firmware, on any board ---- */
+
+#if CONFIG_MUSE_DICTAPHONE
+/* Finds the notes kept from before and starts sending them. Call once, with settings loaded. */
+esp_err_t muse_notes_start(void);
+/* A note is going, or the receiver is being called: worth full power. */
+bool muse_notes_sending(void);
+/* That, or a recent note is waiting: stay on Wi-Fi with the screen off. */
 bool muse_notes_busy(void);
 /* The receiver, Wi-Fi or the screen may be back: try now rather than after the wait. */
 void muse_notes_retry(void);
+#else
+static inline esp_err_t muse_notes_start(void) { return ESP_OK; }
+static inline bool muse_notes_sending(void) { return false; }
+static inline bool muse_notes_busy(void) { return false; }
+static inline void muse_notes_retry(void) { }
+#endif
