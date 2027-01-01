@@ -407,7 +407,7 @@ static void volume_key(int dir)
     v = v < 0 ? 0 : v > 100 ? 100 : v;
     muse_settings_set_volume(v);
     ESP_LOGI(TAG, "volume %d", v);
-    muse_state_set_caption("VOLUME %d", v);
+    muse_state_note_volume_key();
 }
 
 static void input_task(void *arg)

@@ -60,6 +60,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -99,7 +100,7 @@ static const char *TAG = "muse_chat_session";
 #define IN_BYTES (MIC_RATE * 2 * 8)        /* 8 s of mic backlog while connecting */
 #define OUT_BYTES (MIC_RATE * 2 * 2)       /* 2 s of decoded reply */
 #define EV_TEXT 72
-#define TEXT_MAX 1024                      /* a message's text, for captions timed to its speech */
+#define TEXT_MAX 4096                      /* a message's text, to show and to time its captions to its speech */
 #define SPEECH_CHARS_PER_S 14              /* until the speech's length is known */
 #define TEXT_CHARS_PER_S 16                /* speaker off: reading pace, a little over speech */
 #define TEXT_HOLD_S 2                      /* speaker off: how long a message's last lines stay up */
@@ -258,6 +259,8 @@ enum mark_t : uint8_t { M_RELEASE, M_SENT, M_ACK, M_TEXT, M_DONE, M_TTS, M_MP3, 
 static const char *const MARK_NAMES[M_COUNT] = { "release", "sent", "ack", "text", "done", "tts", "mp3", "audio" };
 static int64_t s_marks[M_COUNT];
 static char s_reply_shown[EV_TEXT];   /* the pre-speech caption last sent */
+static SemaphoreHandle_t s_text_lock;             /* texts, against muse_hatch_turn_text() */
+static std::atomic<uint32_t> s_text_version{0};   /* goes up with each piece of reply text */
 
 static void mark(mark_t m);
 static bool open_note(void);
@@ -1330,6 +1333,7 @@ static int bind_msg(const char *id, cJSON *payload)
 static void append_text(msg_t &m, const char *text)
 {
     size_t add = strlen(text);
+    xSemaphoreTake(s_text_lock, portMAX_DELAY);
     if (s_turn.texts) {
         char *full = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
         if (!m.len) {
@@ -1338,6 +1342,8 @@ static void append_text(msg_t &m, const char *text)
         strlcat(full, text, TEXT_MAX);
     }
     m.len += add;
+    xSemaphoreGive(s_text_lock);
+    ++s_text_version;
     size_t have = strlen(m.tail);
     if (add >= sizeof(m.tail) - 1) {
         strlcpy(m.tail, text + add - (sizeof(m.tail) - 1), sizeof(m.tail));
@@ -2065,6 +2071,7 @@ extern "C" void muse_hatch_start(void)
     cJSON_InitHooks(&hooks);
     s_cmds = xQueueCreate(16, sizeof(cmd_t));
     s_events = xQueueCreate(16, sizeof(ev_t));
+    s_text_lock = xSemaphoreCreateMutex();
     s_in = xStreamBufferCreateWithCaps(IN_BYTES, 1, MALLOC_CAP_SPIRAM);
     s_out = xStreamBufferCreateWithCaps(OUT_BYTES, 1, MALLOC_CAP_SPIRAM);
     s_turn.chunk = static_cast<uint8_t *>(psram_alloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
@@ -2079,7 +2086,7 @@ extern "C" void muse_hatch_start(void)
     }
     s_turn.tts_msg = -1;
     /* Stack in PSRAM: TLS, Noise and the MP3 decoder (~16 KB of scratch) all run here. */
-    if (!s_cmds || !s_events || !s_in || !s_out || !s_turn.chunk || !s_turn.mp3 || (VOICE_NOTE && !s_turn.note) || !s_pcm || !s_pcm16 ||
+    if (!s_cmds || !s_events || !s_text_lock || !s_in || !s_out || !s_turn.chunk || !s_turn.mp3 || (VOICE_NOTE && !s_turn.note) || !s_pcm || !s_pcm16 ||
         xTaskCreatePinnedToCoreWithCaps(hatch_task, "muse_chat", 48 * 1024, nullptr, 5, nullptr, 0,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGE(TAG, "start failed");
@@ -2206,6 +2213,32 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
     }
 
     return muse_hatch_caption_at(text, at, out, cap);
+}
+
+extern "C" bool muse_hatch_turn_text(char *out, size_t cap, uint32_t *version)
+{
+    uint32_t v = s_text_version.load();
+    if (v == *version) {
+        return false;
+    }
+    *version = v;   /* read first: text added meanwhile is picked up next time */
+    out[0] = '\0';
+    xSemaphoreTake(s_text_lock, portMAX_DELAY);
+    for (int i = 0; i < s_turn.nmsgs && s_turn.texts && !s_turn.text; i++) {
+        const char *text = s_turn.texts + i * TEXT_MAX;
+        if (!s_turn.msgs[i].len) {
+            continue;
+        }
+        if (out[0]) {
+            strlcat(out, "\n\n", cap);
+        }
+        strlcat(out, text, cap);
+        if (s_turn.msgs[i].len > strlen(text)) {
+            strlcat(out, "... (the rest is in the Muse app)", cap);
+        }
+    }
+    xSemaphoreGive(s_text_lock);
+    return true;
 }
 
 extern "C" size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
