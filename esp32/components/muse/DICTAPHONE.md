@@ -44,7 +44,8 @@ receiver uses the time the note came.
 short by a restart, the microphone, encoder or flash failed, or the device
 couldn't keep up. What is there plays, and the duration is that of what is
 there. Such a file may have no end-of-stream page. Don't treat it as all that
-was said: keep the mark with the transcript.
+was said: keep the mark with the transcript. Audio that the microphone's driver
+drops before the recorder sees it isn't noticed, and so isn't marked.
 
 The receiver answers once the note is safely stored:
 
@@ -84,12 +85,15 @@ in `tools/dictaphone-receiver` if that is there, or against the one that
 
 ## Who the device trusts
 
-The receiver has its own certificate, made on the Mac, and the device is given a
-copy. It accepts that certificate and no other, whatever name or address it was
-reached by, so the token and the notes can't go to another machine on a
+The receiver has its own certificate, made on the Mac, and the device is given
+a copy. It accepts that certificate and no other, whatever name or address it
+was reached by, so the token and the notes can't go to another machine on a
 strange network. It also calls only private addresses (10/8, 172.16/12,
 192.168/16, link-local, and IPv6's fc00::/7 and fe80::/10), so a URL that leads
-out of the home network sends nothing. An EC P-256 key keeps the handshake quick:
+out of the home network sends nothing. That check looks the name up once, and
+the connection looks it up again, so it's there for mistakes; what keeps the
+notes from another machine is the certificate. An EC P-256 key keeps the
+handshake quick:
 
 ```sh
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
@@ -113,11 +117,13 @@ python3 tools/muse/note_setup.py --url https://<name>.local:8443/notes \
 and `--forget` forgets the receiver but keeps the notes.
 
 The same settings can be written over phone setup Bluetooth: `note.url=`,
-`note.token=`, then `note.cert=` and `note.cert+=` with the certificate's base64
-in pieces. `note.url=` comes last: it saves all three in one piece and puts them
-into use, so a change that is cut short, or can't be saved, leaves the receiver
-as it was. What isn't given keeps its value. An empty `note.url=` forgets all
-three.
+`note.token=`, then `note.cert=` and `note.cert+=` with the certificate's
+base64 in pieces. `note.url=` comes last: it saves all three in one piece and
+puts them into use, so a change that is cut short, or can't be saved, leaves
+the receiver as it was. What isn't given keeps its value. Pieces already typed
+stay in RAM until a restart or the next `note.url=`, which would save them too,
+so after an interrupted try start again from `note.cert=`. An empty `note.url=`
+forgets all three.
 
 ## Storage
 
