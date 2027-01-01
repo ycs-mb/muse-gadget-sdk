@@ -15,6 +15,9 @@
 # Signed CGotchi V2 releases, installed over the air. Push a tag such as
 # gotchi2-v999.1.0 from cgotchi-muse to start one.
 #
+# The tagged commit must hold the release note, esp32/release-notes/<tag>.md.
+# Without it the run stops before the build, so nothing waits to be signed.
+#
 # Only the sign job can read FIRMWARE_SIGNING_KEY. It is a secret of the
 # firmware-release environment, which waits for a required reviewer. Set that
 # reviewer up before adding the secret: GitHub creates a missing environment
@@ -64,6 +67,16 @@ jobs:
               { echo "::error::The tagged commit is not on cgotchi-muse"; exit 1; }
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Every release says what changed, so a missing or blank note stops the run here.
+      - name: Check the release note
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          note=esp32/release-notes/gotchi2-v$VERSION.md
+          grep -qs '[^[:space:]]' "$note" ||
+            { echo "::error::No release note. Write $note on cgotchi-muse, then tag that commit"; exit 1; }
 
   build:
     name: Build without a signature
@@ -164,6 +177,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only for the release note. Nothing from the repository runs in this job.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: esp32/release-notes
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: signed
@@ -176,7 +195,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           {
-            echo 'Over-the-air update for CGotchi hardware V2. It holds no Muse SDK token: the device keeps its own.'
+            cat "esp32/release-notes/gotchi2-v$VERSION.md"
             echo
             echo '```'
             grep -E '^(version|image SHA-256|public key):' signature.txt

@@ -156,7 +156,7 @@ On a device already running a signed release build, **Settings > Update** instal
 
 A device must already be running a signed release build to accept signed updates. If you built your own firmware, update by rebuilding and flashing over USB, or set up your own signing key and release workflow.
 
-Release tags follow `999.1.0`, `999.2.0`, and so on. The signed `gotchi2` release workflow builds the firmware, waits for maintainer approval, signs it with a private key held as a GitHub secret, checks that no SDK token is embedded, and publishes to GitHub Releases. Pull requests never receive the signing key.
+Release tags follow `999.1.0`, `999.2.0`, and so on. Each release needs a note in [`esp32/release-notes`](esp32/release-notes), merged before the tag is pushed; without one the workflow stops. The signed `gotchi2` release workflow builds the firmware, waits for maintainer approval, signs it with a private key held as a GitHub secret, checks that no SDK token is embedded, and publishes to GitHub Releases. Pull requests never receive the signing key.
 
 ### Security boundaries
 
