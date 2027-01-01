@@ -33,7 +33,9 @@ default on port **8443**.
   note or duplicate transcript. Pre-ledger audio files are backfilled.
 - `transcribe_digest.py` — worker. One pass, or `--watch` polling (default
   15 s) under its LaunchAgent. Transcribes via local `whisper`/`faster-whisper`
-  (or `WHISPER_CMD`) in a fresh private temp dir per note; persists the
+  (or `WHISPER_CMD`), looked up on the `PATH` set in its LaunchAgent
+  (`/opt/homebrew/bin` first, where Homebrew puts `whisper` and the `ffmpeg` it
+  calls), in a fresh private temp dir per note; persists the
   transcript in the ledger, then appends the digest entry (idempotent via a
   `<!-- note:<id> -->` marker, fsync'd) and one `outbox.jsonl` line (deduped
   by note id, fsync'd), marks the ledger `done`, and only then deletes audio.

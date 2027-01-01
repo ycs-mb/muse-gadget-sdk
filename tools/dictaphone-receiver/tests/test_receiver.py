@@ -234,6 +234,11 @@ def test_install_and_templates():
     worker = plistlib.loads((ROOT / "com.sheldon.dictaphone-worker.plist.template")
                             .read_bytes().replace(b"__HOME__", b"/Users/sheldon"))
     assert "--watch" in worker["ProgramArguments"], worker
+    # launchd's default PATH has no Homebrew folder; without it the worker can't
+    # find whisper, or the ffmpeg that whisper calls.
+    path = worker["EnvironmentVariables"].get("PATH", "").split(":")
+    for folder in ("/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        assert folder in path, f"worker PATH lacks {folder}: {path}"
     # Finding 7: constant-time auth compare.
     assert "hmac.compare_digest" in (ROOT / "receiver.py").read_text()
     print("install/template tests PASS")
