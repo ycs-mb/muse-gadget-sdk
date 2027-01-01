@@ -42,6 +42,10 @@
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_menu.h"
+#if CONFIG_MUSE_DICTAPHONE
+#include "muse_modes_ui.h"
+#include "muse_notes_ui.h"
+#endif
 #include "muse_pixel.h"
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
@@ -96,7 +100,13 @@ static lv_indev_t *s_indev;
 static lv_obj_t *s_tv;
 static lv_obj_t *s_face;
 static lv_obj_t *s_settings;
-static lv_obj_t *s_dots[2];
+#if CONFIG_MUSE_DICTAPHONE
+#define PAGES 3             /* the face, Dictaphone or Ask Muse, settings */
+static lv_obj_t *s_modes;
+#else
+#define PAGES 2             /* the face, settings */
+#endif
+static lv_obj_t *s_dots[PAGES];
 static lv_obj_t *s_wifi_icon;
 static lv_obj_t *s_ble_icon;
 static lv_obj_t *s_cover;
@@ -1063,6 +1073,29 @@ static void on_ring_draw(lv_event_t *e)
     layer->_clip_area = clip;
 }
 
+/* The page on screen, or the one it is sliding to: 0 is the face. */
+static int active_page(void)
+{
+    lv_obj_t *tile = s_tv ? lv_tileview_get_tile_active(s_tv) : NULL;
+#if CONFIG_MUSE_DICTAPHONE
+    if (tile && tile == s_modes) {
+        return 1;
+    }
+#endif
+    return tile && tile == s_settings ? PAGES - 1 : 0;
+}
+
+static void show_page(int page)
+{
+    lv_obj_t *tile = page == PAGES - 1 ? s_settings : s_face;
+#if CONFIG_MUSE_DICTAPHONE
+    if (page == 1) {
+        tile = s_modes;
+    }
+#endif
+    lv_tileview_set_tile(s_tv, tile, LV_ANIM_OFF);
+}
+
 static void build_screen(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -1072,7 +1105,7 @@ static void build_screen(void)
 
     lv_obj_t *face = scr;
     if (muse_board->touch) {
-        /* Swipe left from Muse for settings. */
+        /* Swipe left from Muse for settings (and the choice of mode on the way). */
         s_tv = lv_tileview_create(scr);
         lv_obj_set_style_bg_color(s_tv, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(s_tv, LV_OPA_COVER, 0);
@@ -1081,7 +1114,10 @@ static void build_screen(void)
         /* It never scrolls, but LVGL would size its scrollbars from all its
          * children every time it draws any part of it. */
         lv_obj_set_scrollbar_mode(s_face, LV_SCROLLBAR_MODE_OFF);
-        s_settings = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_LEFT);
+#if CONFIG_MUSE_DICTAPHONE
+        s_modes = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_HOR);
+#endif
+        s_settings = lv_tileview_add_tile(s_tv, PAGES - 1, 0, LV_DIR_LEFT);
         /* LVGL has no active tile until the first swipe, and touch talk needs
          * the face to be it, also after a turn has built everything again. */
         lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
@@ -1178,6 +1214,12 @@ static void build_screen(void)
     /* Same rule as the state label: a square 128 px screen centres Muse over
      * these rows, so there's nowhere to put this without covering the face. */
     lv_obj_set_flag(s_name_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall);
+
+#if CONFIG_MUSE_DICTAPHONE
+    if (s_tv) {
+        muse_notes_ui_build(s_face, s_w, s_h);   /* under the caption */
+    }
+#endif
 
     s_caption_lbl = make_label(face, font_pick(&lv_font_unscii_16, &lv_font_unscii_8), COLOR_CAPTION);
     if (s_small) {
@@ -1314,7 +1356,8 @@ static void build_overlays(void)
     lv_obj_t *scr = lv_screen_active();
 
     /* Page dots. */
-    for (int i = 0; i < 2 && s_tv; i++) {
+    for (int i = 0; i < PAGES && s_tv; i++) {
+        int x = (2 * i - (PAGES - 1)) * 8;   /* 16 px apart, about the middle */
         lv_obj_t *d = lv_obj_create(scr);
         lv_obj_remove_style_all(d);
         lv_obj_set_size(d, 8, 8);
@@ -1322,9 +1365,9 @@ static void build_overlays(void)
         lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(d, lv_color_hex(COLOR_DOT_OFF), 0);
         lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_align(d, LV_ALIGN_BOTTOM_MID, i ? 8 : -8, -14);
+        lv_obj_align(d, LV_ALIGN_BOTTOM_MID, x, -14);
 #if MUSE_FACE
-        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, i ? -31 : -47, -8);   /* under the split-talk mic */
+        lv_obj_align(d, LV_ALIGN_BOTTOM_RIGHT, x - 39, -8);   /* under the split-talk mic */
 #endif
         s_dots[i] = d;
     }
@@ -1480,22 +1523,29 @@ static void update_chrome(float now)
     s_next_settings_tick = now + SETTINGS_TICK_S;
 
     if (s_tv) {
-        int page = lv_tileview_get_tile_active(s_tv) == s_settings;
+        int page = active_page();
+        bool settings = page == PAGES - 1;
         bool subpage = muse_settings_ui_in_subpage();
-        bool swipe = !page || !subpage;
+        bool swipe = !settings || !subpage;
         if (swipe != lv_obj_has_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE)) {
             lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, swipe);
         }
         int shown = page * 2 + subpage;
         if (shown != s_shown_page) {
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < PAGES; i++) {
                 lv_obj_set_style_bg_color(s_dots[i], lv_color_hex(i == page ? COLOR_ACCENT : COLOR_DOT_OFF), 0);
                 /* A short screen's settings list runs under the dots. */
-                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, page && (subpage || s_small));
+                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, settings && (subpage || s_small));
             }
             s_shown_page = shown;
         }
-        muse_settings_ui_tick(lv_obj_get_scroll_x(s_tv) > 0);
+        int scrolled = lv_obj_get_scroll_x(s_tv);
+        muse_settings_ui_tick(scrolled > (PAGES - 2) * s_w);   /* any of it showing */
+#if CONFIG_MUSE_DICTAPHONE
+        if (scrolled > 0 && scrolled < 2 * s_w) {
+            muse_modes_ui_tick();
+        }
+#endif
     }
 
     /* Joining, the icon blinks: the compact layout has no state label. */
@@ -1813,6 +1863,9 @@ static void build_ui(void)
 {
     build_screen();
     if (s_settings) {
+#if CONFIG_MUSE_DICTAPHONE
+        muse_modes_ui_build(s_modes, s_w, s_h);
+#endif
         muse_settings_ui_build(s_settings);
     } else {
         muse_menu_build(lv_screen_active(), s_w, s_h);
@@ -1823,8 +1876,8 @@ static void build_ui(void)
 /* Builds everything again for the new size_layout and the board's new hints. */
 static void rebuild_ui(void)
 {
-    bool settings = s_tv && lv_tileview_get_tile_active(s_tv) == s_settings;
-    muse_settings_ui_close(settings);
+    int page = active_page();
+    muse_settings_ui_close(page == PAGES - 1);
     lv_obj_clean(lv_screen_active());
     lv_obj_delete(s_pair);
     lv_obj_delete(s_cover);
@@ -1838,9 +1891,9 @@ static void rebuild_ui(void)
     s_next_power_update = s_next_settings_tick = 0;
 
     build_ui();
-    if (settings) {
+    if (page) {
         lv_obj_update_layout(s_tv);
-        lv_tileview_set_tile(s_tv, s_settings, LV_ANIM_OFF);
+        show_page(page);
     }
 }
 
@@ -1905,7 +1958,7 @@ void muse_ui_request_snapshot(void)
     s_snapshot = true;
 }
 
-/* Bench: flip between the face and settings tiles from the serial console. */
+/* Bench: go through the face, settings and any tile between from the serial console. */
 static volatile bool s_flip_page, s_next_settings;
 void muse_ui_bench_flip_page(void)
 {
@@ -1922,8 +1975,7 @@ static void frame_tick(lv_timer_t *timer)
         s_flip_page = false;
         ESP_LOGI(TAG, "bench: flip page (tv %p)", (void *)s_tv);
         if (s_tv) {
-            lv_tileview_set_tile(s_tv, lv_tileview_get_tile_active(s_tv) == s_face ? s_settings : s_face,
-                                 LV_ANIM_OFF);
+            show_page((active_page() + 1) % PAGES);
         }
     }
     if (s_next_settings) {
@@ -1963,7 +2015,7 @@ static void frame_tick(lv_timer_t *timer)
         return;   /* the image covers the face */
     }
     if (s_tv && lv_obj_get_scroll_x(s_tv) != 0) {
-        /* Off screen, or sliding to or from settings: hold still so the
+        /* Off screen, or sliding to or from another tile: hold still so the
          * slide gets the whole frame time. */
         return;
     }
@@ -1984,6 +2036,9 @@ static void frame_tick(lv_timer_t *timer)
     invalidate_muse();
 
     update_status(mode, now);
+#if CONFIG_MUSE_DICTAPHONE
+    muse_notes_ui_tick(mode, now);
+#endif
 }
 
 esp_err_t muse_ui_start(void)
