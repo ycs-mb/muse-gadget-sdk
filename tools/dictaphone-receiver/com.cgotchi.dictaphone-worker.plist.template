@@ -5,7 +5,7 @@
      outbox.jsonl (side-chat poster dedupes by note_id). KeepAlive restarts it
      on crash; ledger state makes every re-run idempotent. -->
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.sheldon.dictaphone-worker</string>
+  <key>Label</key><string>com.cgotchi.dictaphone-worker</string>
   <key>ProgramArguments</key><array>
     <string>/usr/bin/python3</string>
     <string>__HOME__/dictaphone-receiver/transcribe_digest.py</string>

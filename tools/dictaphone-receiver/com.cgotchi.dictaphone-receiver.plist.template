@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- LaunchAgent template: install.sh substitutes __HOME__. Token NOT here: config file only. -->
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.sheldon.dictaphone-receiver</string>
+  <key>Label</key><string>com.cgotchi.dictaphone-receiver</string>
   <key>ProgramArguments</key><array>
     <string>/usr/bin/python3</string>
     <string>__HOME__/dictaphone-receiver/receiver.py</string>

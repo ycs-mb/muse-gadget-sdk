@@ -38,9 +38,9 @@ def resolve_paths(argv):
     if p and Path(p).exists():
         cfg = json.loads(Path(p).read_text())
     notes = Path(os.environ.get("DICTAPHONE_DIR",
-                 argv[0] if argv else cfg.get("dir", "~/SheldonExchange/notes"))).expanduser()
+                 argv[0] if argv else cfg.get("dir", "~/CGotchiNotes/incoming"))).expanduser()
     digest = Path(os.environ.get("DICTAPHONE_DIGEST_DIR",
-                  argv[1] if len(argv) > 1 else cfg.get("digest_dir", "~/SheldonExchange/notes-digest"))).expanduser()
+                  argv[1] if len(argv) > 1 else cfg.get("digest_dir", "~/CGotchiNotes"))).expanduser()
     outbox = Path(os.environ.get("DICTAPHONE_OUTBOX",
                   cfg.get("outbox", str(digest / "outbox.jsonl")))).expanduser()
     return notes, digest, outbox
