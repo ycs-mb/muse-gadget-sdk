@@ -259,8 +259,14 @@ enum mark_t : uint8_t { M_RELEASE, M_SENT, M_ACK, M_TEXT, M_DONE, M_TTS, M_MP3, 
 static const char *const MARK_NAMES[M_COUNT] = { "release", "sent", "ack", "text", "done", "tts", "mp3", "audio" };
 static int64_t s_marks[M_COUNT];
 static char s_reply_shown[EV_TEXT];   /* the pre-speech caption last sent */
-static SemaphoreHandle_t s_text_lock;             /* texts, against muse_hatch_turn_text() */
+static SemaphoreHandle_t s_text_lock;             /* msgs and texts, for the readers in other tasks */
 static std::atomic<uint32_t> s_text_version{0};   /* goes up with each piece of reply text */
+
+/* Holds s_text_lock to the end of the block. */
+struct text_guard_t {
+    text_guard_t() { xSemaphoreTake(s_text_lock, portMAX_DELAY); }
+    ~text_guard_t() { xSemaphoreGive(s_text_lock); }
+};
 
 static void mark(mark_t m);
 static bool open_note(void);
@@ -1327,16 +1333,23 @@ static int bind_msg(const char *id, cJSON *payload)
     if (s_turn.nmsgs == MAX_MSGS) {
         return -1;
     }
-    msg_t &m = s_turn.msgs[s_turn.nmsgs];
+    text_guard_t guard;
+    i = s_turn.nmsgs++;
+    msg_t &m = s_turn.msgs[i];
     m = msg_t{};
     strlcpy(m.id, id, sizeof(m.id));
-    return s_turn.nmsgs++;
+    return i;
 }
 
-static void append_text(msg_t &m, const char *text)
+/* Adds to the message's text, or puts `text` in its place, in one go for the readers. */
+static void add_text(msg_t &m, const char *text, bool replace = false)
 {
     size_t add = strlen(text);
     xSemaphoreTake(s_text_lock, portMAX_DELAY);
+    if (replace) {
+        m.len = 0;
+        m.tail[0] = '\0';
+    }
     if (s_turn.texts) {
         char *full = s_turn.texts + (&m - s_turn.msgs) * TEXT_MAX;
         if (!m.len) {
@@ -1399,11 +1412,12 @@ static void message_done(int i, const char *final_text)
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
         return;
     }
-    if (final_text && strlen(final_text) > m.len) {
-        /* None of it came in pieces, or one was missed. */
-        m.len = 0;
-        m.tail[0] = '\0';
-        append_text(m, final_text);
+    /* The same text, as far as it's kept? */
+    const char *kept = s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
+    if (final_text && final_text[0]
+        && (strlen(final_text) != m.len || (kept && strncmp(final_text, kept, TEXT_MAX - 1) != 0))) {
+        /* None of it came in pieces, one was missed, or Muse corrected it. */
+        add_text(m, final_text, true);
     }
     if (m.len && m.tts == TTS_NONE) {
         m.tts = TTS_QUEUED;
@@ -1479,7 +1493,7 @@ static void on_event(cJSON *line)
             muse_hatch_console("text", text, "\"msg\":%d", i);
         } else if (text && text[0]) {
             mark(M_TEXT);
-            append_text(m, text);
+            add_text(m, text);
             show_reply_start(m);   /* ignored once the speech starts */
         }
     } else if (done || full) {
@@ -2192,6 +2206,7 @@ extern "C" muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap)
 
 extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 {
+    text_guard_t guard;
     /* The message being spoken: the last one whose speech has started. */
     const msg_t *m = nullptr;
     const char *text = nullptr;
@@ -2224,12 +2239,12 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
 extern "C" int muse_hatch_turn_text(char *out, size_t cap, uint32_t *version)
 {
     uint32_t v = s_text_version.load();
-    if (v == *version) {
+    if (!cap || v == *version) {
         return -1;
     }
     *version = v;   /* read first: text added meanwhile is picked up next time */
     size_t len = 0;
-    xSemaphoreTake(s_text_lock, portMAX_DELAY);
+    text_guard_t guard;
     for (int i = 0; i < s_turn.nmsgs && s_turn.texts && !s_turn.text; i++) {
         const char *text = s_turn.texts + i * TEXT_MAX;
         if (!s_turn.msgs[i].len) {
@@ -2243,7 +2258,6 @@ extern "C" int muse_hatch_turn_text(char *out, size_t cap, uint32_t *version)
             break;
         }
     }
-    xSemaphoreGive(s_text_lock);
     return (int)len;
 }
 

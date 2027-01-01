@@ -1096,7 +1096,7 @@ static void build_sound_page(lv_obj_t *tile)
 #ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
     /* CGOTCHI-20: its keys set the volume, and the screen only shows it. */
     s_spk_sw = switch_row(list, "Listen reply", muse_settings_speaker_on(), on_speaker_sw);
-    note(list, "Off: Muse's replies are shown, not spoken.");
+    note(list, "Off: Muse's replies are shown, not spoken. Beeps are off too.");
     s_vol_level = level(list, "Volume", &s_vol_val);
 #else
     s_spk_sw = switch_row(list, "Speaker", muse_settings_speaker_on(), on_speaker_sw);

@@ -120,6 +120,18 @@ class ChatSessionTest(unittest.TestCase):
     def test_final_event_fills_in_a_missed_piece(self) -> None:
         self.assertEqual(self.reply("text:a:Hello", "done:a:Hello there.", READ), ["Hello there."])
 
+    def test_final_event_corrects_the_text(self) -> None:
+        for streamed in ("It's at 9:30.", "It's at 10:00, or so I think."):   # the same length, and longer
+            self.assertEqual(self.reply(f"text:a:{streamed}", READ, "done:a:It's at 9:45.", READ),
+                             [streamed, "It's at 9:45."])
+        # With nothing in it, or the same again past what's kept, it changes nothing.
+        self.assertEqual(self.reply("text:a:Hello.", READ, "done:a:", READ), ["Hello.", "no change"])
+        self.assertEqual(self.reply("text:a:" + "x" * 6000, "read:100", "done:a:" + "x" * 6000, "read:100"),
+                         ["x" * 99, "no change"])
+
+    def test_readers_never_see_a_message_half_changed(self) -> None:
+        self.assertEqual(self.reply("race"), ["ok"])
+
     def test_overlong_message_says_it_was_cut(self) -> None:
         piece = "0123456789" * 100
         text, = self.reply(*[f"text:a:{piece}"] * 6, "text:b:Next.", READ)
@@ -132,6 +144,7 @@ class ChatSessionTest(unittest.TestCase):
     def test_reader_gets_no_more_than_it_has_room_for(self) -> None:
         self.assertEqual(self.reply("text:a:Hello", "text:b:there", "read:10"), ["Hello\n\nth"])
         self.assertEqual(self.reply("text:a:" + "x" * 6000, "read:100"), ["x" * 99])
+        self.assertEqual(self.reply("text:a:Hello", "read:0"), ["no change"])
 
     def test_next_turn_replaces_the_reply(self) -> None:
         # A message with no text yet shows nothing, the last turn's least of all.

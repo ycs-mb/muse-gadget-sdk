@@ -22,6 +22,7 @@
 #include "../components/muse/muse_chat_session.cpp"
 
 #include <string>
+#include <thread>
 
 static ClientSession *s_vm_end;
 static bool s_speaker_on = true;
@@ -102,9 +103,39 @@ static void read_reply(size_t cap)
     putchar('\0');
 }
 
+/* Corrects a message over and over while another task reads the reply and its
+ * caption: each read must give one of the two texts, whole. */
+static void race(void)
+{
+    static const std::string TEXTS[] = { std::string(3000, 'a'), std::string(2000, 'b') };
+    std::atomic<bool> stop{false};
+    std::atomic<int> reads{0}, bad{0};
+    add_text(s_turn.msgs[bind_msg("a", nullptr)], TEXTS[0].c_str());
+    std::thread reader([&] {
+        uint32_t version = 0;
+        std::string out(MUSE_HATCH_TURN_TEXT_MAX, '\0');
+        char page[200];
+        while (!stop) {
+            if (muse_hatch_turn_text(out.data(), out.size(), &version) >= 0) {
+                reads++;
+                bad += out.c_str() != TEXTS[0] && out.c_str() != TEXTS[1];
+            }
+            bad += !muse_hatch_turn_caption(0, page, sizeof(page));
+        }
+    });
+    for (int i = 1; i < 20000 || reads < 100; i++) {
+        s_turn.msgs[0].done = false;
+        message_done(0, TEXTS[i % 2].c_str());
+    }
+    stop = true;
+    reader.join();
+    printf(bad ? "%d of %d reads were wrong" : "ok", bad.load(), reads.load());
+    putchar('\0');
+}
+
 /* One step: "speaker:on|off"; "ask", a new voice note, up and acked; an event,
  * "start|text|done|assistant:<message id>:<text>"; "speak", which prints how many
- * speech requests are open; "read:<cap>". What's printed ends in a NUL. */
+ * speech requests are open; "read:<cap>"; "race". What's printed ends in a NUL. */
 static void reply_step(const std::string &arg)
 {
     size_t colon = arg.find(':');
@@ -138,6 +169,8 @@ static void reply_step(const std::string &arg)
         putchar('\0');
     } else if (op == "read") {
         read_reply(std::stoul(rest));
+    } else if (op == "race") {
+        race();
     }
 }
 

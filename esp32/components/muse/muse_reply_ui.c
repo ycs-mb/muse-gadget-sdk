@@ -139,7 +139,8 @@ static void fetch(void)
     muse_text_to_ascii(s_text, TEXT_CAP);
     s_len = strlen(s_text);
     const char *was = lv_label_get_text(s_text_lbl);
-    if (s_old || strncmp(s_text, was, strlen(was)) != 0) {
+    /* Keeps the reader's place if there's more of it, or only its end was trimmed. */
+    if (s_old || strncmp(s_text, was, LV_MIN(strlen(s_text), strlen(was))) != 0) {
         s_read = 0;
         show_paused(false);
     }
@@ -219,6 +220,9 @@ bool muse_reply_ui_tick(muse_mode_t mode, bool caption)
 
 bool muse_reply_ui_touch(lv_event_code_t code, lv_indev_t *indev)
 {
+    if (!s_panel) {
+        return false;
+    }
     s_indev = indev;
     lv_point_t p;
     lv_indev_get_point(indev, &p);
@@ -238,4 +242,9 @@ bool muse_reply_ui_touch(lv_event_code_t code, lv_indev_t *indev)
         show_paused(!s_paused);
     }
     return tap;
+}
+
+bool muse_reply_ui_pressed(void)
+{
+    return s_pressed;
 }

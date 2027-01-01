@@ -39,5 +39,9 @@ void muse_reply_ui_build(lv_obj_t *face, int bottom);
  * Returns true while it would only repeat what's shown here. */
 bool muse_reply_ui_tick(muse_mode_t mode, bool caption);
 
-/* First look at a touch, by indev event: true if it was a tap on the reply, now dealt with. */
+/* First look at a touch, by indev event: true if it was a tap on the reply, now dealt with.
+ * LV_EVENT_PRESS_LOST for a touch that something over the reply takes. */
 bool muse_reply_ui_touch(lv_event_code_t code, lv_indev_t *indev);
+
+/* Whether the finger that's down went down on the reply: then it isn't holding to talk. */
+bool muse_reply_ui_pressed(void);

@@ -730,6 +730,13 @@ static bool on_cancel_icon(const lv_point_t *p)
     return p->x >= a.x1 - 16 && p->x <= a.x2 + 16 && p->y >= a.y1 - 16 && p->y <= a.y2 + 16;
 }
 
+/* Something else has the touches: a picture, the menu, the pairing card, Settings, or the X of a locked recording. */
+static bool reply_covered(void)
+{
+    return s_image_dsc.data || muse_menu_is_open() || !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)
+           || lv_tileview_get_tile_active(s_tv) != s_face || muse_state_recording_locked();
+}
+
 static void touch_talk_check(lv_timer_t *t)
 {
     (void)t;
@@ -742,9 +749,10 @@ static void touch_talk_check(lv_timer_t *t)
     int moved = LV_ABS(p.x - s_touch_start.x) + LV_ABS(p.y - s_touch_start.y);
     bool home = lv_tileview_get_tile_active(s_tv) == s_face;
     bool menu = muse_menu_is_open();
-    if (moved > 30 || lv_indev_get_scroll_obj(s_indev) || !home || menu || s_touch_start.x < s_w / 2) {
+    bool reply = muse_reply_ui_pressed();   /* a slow tap or drag there, on either half */
+    if (moved > 30 || lv_indev_get_scroll_obj(s_indev) || !home || menu || reply || s_touch_start.x < s_w / 2) {
         /* The left half is tap-to-lock, never hold-to-talk. */
-        ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d x %d", moved, home, menu,
+        ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d reply %d x %d", moved, home, menu, reply,
                  (int)s_touch_start.x);
         return;
     }
@@ -755,9 +763,8 @@ static void touch_talk_check(lv_timer_t *t)
 
 static void on_touch_talk(lv_event_t *e)
 {
-    /* A tap on Muse's reply, with no image over it, pauses it rather than lock
-     * a recording; a hold there still talks. */
-    bool not_its = s_touch_talking || s_image_dsc.data;
+    /* A tap on Muse's reply pauses it rather than lock a recording. */
+    bool not_its = s_touch_talking || reply_covered();
     if (muse_reply_ui_touch(not_its ? LV_EVENT_PRESS_LOST : lv_event_get_code(e), s_indev)) {
         return;
     }
