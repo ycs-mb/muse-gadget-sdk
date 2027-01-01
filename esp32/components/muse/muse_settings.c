@@ -44,6 +44,10 @@ static struct {
     char host[MUSE_HOST_MAX + 1];
     char vm[MUSE_VM_MAX + 1];
     char token[MUSE_TOKEN_MAX + 1];
+    bool dictaphone;
+    char note_url[MUSE_NOTE_URL_MAX + 1];
+    char note_token[MUSE_NOTE_TOKEN_MAX + 1];
+    char note_cert[MUSE_NOTE_CERT_MAX + 1];
 } s = {
     .volume = 70,
     .speaker_on = true,
@@ -52,6 +56,7 @@ static struct {
     .sleep_s = 120,
     .wifi_on = true,
     .host = DEFAULT_HOST,
+    .dictaphone = true,
 };
 
 static SemaphoreHandle_t s_lock;
@@ -132,6 +137,12 @@ esp_err_t muse_settings_init(void)
     load_str("host", s.host, sizeof(s.host));
     load_str("vm", s.vm, sizeof(s.vm));
     load_str("token", s.token, sizeof(s.token));
+    if (nvs_get_u8(s_nvs, "dictaphone", &b) == ESP_OK) {
+        s.dictaphone = b;
+    }
+    load_str("note_url", s.note_url, sizeof(s.note_url));
+    load_str("note_token", s.note_token, sizeof(s.note_token));
+    load_str("note_cert", s.note_cert, sizeof(s.note_cert));
 
     s.volume = clampi(s.volume, 0, 100);
     s.mic_gain = clampi(s.mic_gain, 0, MUSE_MIC_GAIN_MAX);
@@ -308,6 +319,90 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
     });
     if (err == ESP_OK) {
         notify(MUSE_SETTING_HATCH);
+    }
+    return err;
+}
+
+bool muse_settings_dictaphone(void) { return s.dictaphone; }
+
+void muse_settings_set_dictaphone(bool on)
+{
+    s.dictaphone = on;
+    save_u8("dictaphone", on);
+    notify(MUSE_SETTING_DICTAPHONE);
+}
+
+bool muse_settings_notes_set_up(void)
+{
+    bool set;
+    LOCKED(set = s.note_url[0] && s.note_token[0] && s.note_cert[0]);
+    return set;
+}
+
+void muse_settings_note_url(char out[MUSE_NOTE_URL_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.note_url, MUSE_NOTE_URL_MAX + 1));
+}
+
+void muse_settings_note_token(char out[MUSE_NOTE_TOKEN_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.note_token, MUSE_NOTE_TOKEN_MAX + 1));
+}
+
+void muse_settings_note_cert(char out[MUSE_NOTE_CERT_MAX + 1])
+{
+    LOCKED(strlcpy(out, s.note_cert, MUSE_NOTE_CERT_MAX + 1));
+}
+
+esp_err_t muse_settings_set_note_url(const char *url)
+{
+    if (strlen(url) > MUSE_NOTE_URL_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (url[0] && strncmp(url, "https://", 8) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    LOCKED({
+        strlcpy(s.note_url, url, sizeof(s.note_url));
+        save_str("note_url", s.note_url);
+        if (!url[0]) {
+            s.note_token[0] = s.note_cert[0] = '\0';
+            save_str("note_token", "");
+            save_str("note_cert", "");
+        }
+    });
+    notify(MUSE_SETTING_NOTES);
+    return ESP_OK;
+}
+
+esp_err_t muse_settings_set_note_token(const char *token)
+{
+    if (strlen(token) > MUSE_NOTE_TOKEN_MAX) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    LOCKED({
+        strlcpy(s.note_token, token, sizeof(s.note_token));
+        save_str("note_token", s.note_token);
+    });
+    notify(MUSE_SETTING_NOTES);
+    return ESP_OK;
+}
+
+esp_err_t muse_settings_set_note_cert(const char *base64, bool append)
+{
+    esp_err_t err = ESP_OK;
+    LOCKED({
+        size_t have = append ? strlen(s.note_cert) : 0;
+        size_t add = strlen(base64);
+        if (have + add > MUSE_NOTE_CERT_MAX) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            memcpy(s.note_cert + have, base64, add + 1);
+            save_str("note_cert", s.note_cert);
+        }
+    });
+    if (err == ESP_OK) {
+        notify(MUSE_SETTING_NOTES);
     }
     return err;
 }
