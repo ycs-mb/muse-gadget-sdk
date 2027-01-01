@@ -35,6 +35,7 @@ typedef struct {
     muse_ogg_sink_t sink;
     void *ctx;
     uint32_t serial, page;
+    uint16_t pre_skip;
     uint64_t granule;           /* samples in so far, the pre-skip included */
     int packets;                /* waiting in the page */
     size_t len;
