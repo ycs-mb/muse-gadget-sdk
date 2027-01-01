@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- LaunchAgent template: install.sh substitutes __HOME__. Token NOT here: config file only.
+     Supervised worker: polls the ledger/inbox, transcribes, writes digest +
+     outbox.jsonl (side-chat poster dedupes by note_id). KeepAlive restarts it
+     on crash; ledger state makes every re-run idempotent. -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.sheldon.dictaphone-worker</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/python3</string>
+    <string>__HOME__/dictaphone-receiver/transcribe_digest.py</string>
+    <string>--watch</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>DICTAPHONE_CONFIG</key><string>__HOME__/.config/dictaphone/config.json</string>
+    <key>DICTAPHONE_POLL_SECONDS</key><string>15</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/dictaphone-worker.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/dictaphone-worker.log</string>
+</dict></plist>
