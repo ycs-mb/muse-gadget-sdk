@@ -336,6 +336,7 @@ static lv_obj_t *level(lv_obj_t *list, const char *text, lv_obj_t **value_out)
     lv_obj_set_size(bar, lv_pct(100), 10);
     lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 32);
     lv_obj_set_style_bg_color(bar, lv_color_hex(0x2a2345), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(bar, lv_color_hex(COLOR_ACCENT), LV_PART_INDICATOR);
     return bar;
 }

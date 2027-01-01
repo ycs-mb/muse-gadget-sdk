@@ -35,9 +35,9 @@
  * turned: a reply that was showing carries on where it was. */
 void muse_reply_ui_build(lv_obj_t *face, int bottom);
 
-/* Each frame the face is showing. `caption`: there's one to keep clear of, `h`
- * px high. Returns true while the caption only repeats what's shown here. */
-bool muse_reply_ui_tick(muse_mode_t mode, bool caption, float now);
+/* Each frame the face is showing. `caption`: there's one to keep clear of.
+ * Returns true while it would only repeat what's shown here. */
+bool muse_reply_ui_tick(muse_mode_t mode, bool caption);
 
-/* First look at a touch: true if it was a tap on the reply, now dealt with. */
+/* First look at a touch, by indev event: true if it was a tap on the reply, now dealt with. */
 bool muse_reply_ui_touch(lv_event_code_t code, lv_indev_t *indev);

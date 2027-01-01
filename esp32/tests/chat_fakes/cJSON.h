@@ -14,12 +14,20 @@
  * limitations under the License.
  */
 
-/* Enough of cJSON to compile; the harness's acks have no fields to read. */
+/* Enough of cJSON to read events the harness builds itself. Nothing is parsed:
+ * its acks have no fields to read. */
 #pragma once
 
 #include <stddef.h>
+#include <string.h>
 
-typedef struct cJSON { double valuedouble; } cJSON;
+typedef struct cJSON {
+    struct cJSON *next;
+    struct cJSON *child;
+    double valuedouble;
+    char *valuestring;
+    char *string;
+} cJSON;
 typedef struct { void *(*malloc_fn)(size_t); void (*free_fn)(void *); } cJSON_Hooks;
 
 static inline void cJSON_InitHooks(cJSON_Hooks *) { }
@@ -27,8 +35,15 @@ static inline cJSON *cJSON_Parse(const char *) { return nullptr; }
 static inline cJSON *cJSON_ParseWithLength(const char *, size_t) { return nullptr; }
 static inline cJSON *cJSON_CreateObject(void) { return nullptr; }
 static inline cJSON *cJSON_AddStringToObject(cJSON *, const char *, const char *) { return nullptr; }
-static inline cJSON *cJSON_GetObjectItem(const cJSON *, const char *) { return nullptr; }
-static inline char *cJSON_GetStringValue(const cJSON *) { return nullptr; }
+static inline cJSON *cJSON_GetObjectItem(const cJSON *object, const char *name)
+{
+    cJSON *item = object ? object->child : nullptr;
+    while (item && strcmp(item->string, name)) {
+        item = item->next;
+    }
+    return item;
+}
+static inline char *cJSON_GetStringValue(const cJSON *item) { return item ? item->valuestring : nullptr; }
 static inline char *cJSON_PrintUnformatted(const cJSON *) { return nullptr; }
 static inline void cJSON_Delete(cJSON *) { }
 static inline void cJSON_free(void *) { }

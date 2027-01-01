@@ -22,7 +22,7 @@
 #include "muse_state.h"
 
 #define SHOWN_S 1.6f
-#define PILL_W 176
+#define PILL_W 184
 #define PILL_H 34
 
 #define COLOR_BACK 0x1a1530
@@ -62,7 +62,7 @@ void muse_volume_ui_build(void)
     lv_obj_align(s_icon, LV_ALIGN_LEFT_MID, 14, 0);
     s_bar = lv_bar_create(s_pill);
     lv_obj_set_size(s_bar, 72, 8);
-    lv_obj_align(s_bar, LV_ALIGN_LEFT_MID, 46, 0);
+    lv_obj_align(s_bar, LV_ALIGN_LEFT_MID, 54, 0);
     lv_obj_set_style_bg_color(s_bar, lv_color_hex(COLOR_TRACK), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_bar, lv_color_hex(COLOR_ACCENT), LV_PART_INDICATOR);
@@ -74,9 +74,9 @@ void muse_volume_ui_tick(void)
 {
     bool show = muse_state_volume_key_secs() < SHOWN_S;
     if (show) {
-        /* Crossed out with Listen reply off too: nothing is played, however loud. */
+        /* Muted with Listen reply off too: nothing is played, however loud. */
         int v = muse_settings_volume();
-        const char *icon = !v || !muse_settings_speaker_on() ? LV_SYMBOL_MUTE
+        const char *icon = !v || !muse_settings_speaker_on() ? LV_SYMBOL_MUTE LV_SYMBOL_CLOSE
                            : v < 50                          ? LV_SYMBOL_VOLUME_MID
                                                              : LV_SYMBOL_VOLUME_MAX;
         static int shown = -1;

@@ -742,7 +742,7 @@ static void touch_talk_check(lv_timer_t *t)
     int moved = LV_ABS(p.x - s_touch_start.x) + LV_ABS(p.y - s_touch_start.y);
     bool home = lv_tileview_get_tile_active(s_tv) == s_face;
     bool menu = muse_menu_is_open();
-    if (moved > 30 || !home || menu || s_touch_start.x < s_w / 2) {
+    if (moved > 30 || lv_indev_get_scroll_obj(s_indev) || !home || menu || s_touch_start.x < s_w / 2) {
         /* The left half is tap-to-lock, never hold-to-talk. */
         ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d x %d", moved, home, menu,
                  (int)s_touch_start.x);
@@ -755,8 +755,10 @@ static void touch_talk_check(lv_timer_t *t)
 
 static void on_touch_talk(lv_event_t *e)
 {
-    /* A tap on Muse's reply pauses it, rather than lock a recording; a hold there still talks. */
-    if (muse_reply_ui_touch(s_touch_talking ? LV_EVENT_PRESS_LOST : lv_event_get_code(e), s_indev)) {
+    /* A tap on Muse's reply, with no image over it, pauses it rather than lock
+     * a recording; a hold there still talks. */
+    bool not_its = s_touch_talking || s_image_dsc.data;
+    if (muse_reply_ui_touch(not_its ? LV_EVENT_PRESS_LOST : lv_event_get_code(e), s_indev)) {
         return;
     }
     switch (lv_event_get_code(e)) {
@@ -806,7 +808,7 @@ static void on_touch_talk(lv_event_t *e)
                 on_speaker = p.x >= a.x1 - 12 && p.x <= a.x2 + 12 && p.y >= a.y1 - 12
                              && p.y <= a.y2 + 12;
             }
-            if (moved <= 30 && !on_speaker) {
+            if (moved <= 30 && !on_speaker && !lv_indev_get_scroll_obj(s_indev)) {
                 ESP_LOGI(TAG, "touch tap left: lock toggle");
                 muse_input_touch_lock();
             }
@@ -1799,7 +1801,7 @@ static void update_status(muse_mode_t mode, float now)
     bool repeats = false;   /* the whole reply is up: a caption with a page of it isn't needed */
 #ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
     static bool repeated;
-    repeats = muse_reply_ui_tick(mode, caption[0] != '\0', now);
+    repeats = muse_reply_ui_tick(mode, caption[0] != '\0');
     fresh |= repeats != repeated;
     repeated = repeats;
 #endif

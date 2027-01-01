@@ -25,8 +25,8 @@
 #include "muse_settings.h"
 #include "muse_text.h"
 
-#define TEXT_CAP (12 * 1024)
-#define FETCH_S 0.25f          /* text streams in by the word: lay it out this often */
+#define TEXT_CAP MUSE_HATCH_TURN_TEXT_MAX
+#define FETCH_MS 250           /* text streams in by the word: lay it out this often */
 #define READ_CHARS_PER_S 15.0f /* about the pace of Muse's speech */
 #define HOLD_S 6.0f            /* how long the last lines stay up */
 #define TAP_MAX_MS 1500        /* as the lock's: longer is a resting thumb */
@@ -35,7 +35,7 @@
 #define CAPTION_GAP 2
 #define LINE_SPACE 3
 #define PAD_HOR 12
-#define PAD_VER 6
+#define PAD_VER LINE_SPACE     /* more would show a sliver of the next line */
 
 #define COLOR_BACK 0x14161e
 #define COLOR_TEXT 0xf2efff
@@ -43,22 +43,18 @@
 
 static lv_obj_t *s_face, *s_panel, *s_text_lbl, *s_pause_icon;
 static int s_bottom;
-static char *s_text;         /* TEXT_CAP, in PSRAM */
+static char *s_text;         /* TEXT_CAP, in PSRAM: what the label shows */
+static int s_len;
 static uint32_t s_version;   /* of the reply text last seen */
+static bool s_old;           /* a newer turn has begun, with no reply yet */
 static bool s_up, s_paused;
 static float s_read;         /* characters read so far, at reading pace */
 static float s_held;         /* seconds since the last of it was read */
-static float s_last_tick, s_next_fetch;
+static uint32_t s_last_ms, s_fetched_ms;
 static bool s_pressed;       /* a press that began on the panel */
-static bool s_dragged;       /* and has scrolled it */
 static lv_point_t s_press_at;
 static uint32_t s_press_ms;
-
-static void on_scroll_begin(lv_event_t *e)
-{
-    (void)e;
-    s_dragged = true;   /* only a finger's matters: a press clears it first */
-}
+static lv_indev_t *s_indev;
 
 static void show_paused(bool paused)
 {
@@ -86,14 +82,13 @@ void muse_reply_ui_build(lv_obj_t *face, int bottom)
     lv_obj_set_scroll_dir(s_panel, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_panel, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(s_panel, LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_SCROLL_ELASTIC);
-    lv_obj_add_event_cb(s_panel, on_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
 
     s_text_lbl = lv_label_create(s_panel);
     lv_obj_set_width(s_text_lbl, lv_pct(100));
     lv_obj_set_style_text_font(s_text_lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_line_space(s_text_lbl, LINE_SPACE, 0);
     lv_obj_set_style_text_color(s_text_lbl, lv_color_hex(COLOR_TEXT), 0);
-    lv_label_set_text(s_text_lbl, "");
+    lv_label_set_text(s_text_lbl, s_up ? s_text : "");
 
     s_pause_icon = lv_label_create(s_panel);
     lv_obj_add_flag(s_pause_icon, LV_OBJ_FLAG_FLOATING);
@@ -108,12 +103,7 @@ void muse_reply_ui_build(lv_obj_t *face, int bottom)
     lv_obj_align(s_pause_icon, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
     show_paused(s_paused);
 
-    lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
-    if (s_up) {
-        s_up = false;
-        s_version = 0;   /* built again under a reply: fetch it again, and show it */
-        s_next_fetch = 0;
-    }
+    lv_obj_set_flag(s_panel, LV_OBJ_FLAG_HIDDEN, !s_up);
 }
 
 static void hide(void)
@@ -129,24 +119,34 @@ static void hide(void)
 }
 
 /* Picks up new reply text: more of this one, or another one. */
-static void fetch(float now)
+static void fetch(void)
 {
-    if (now < s_next_fetch) {
+    if (lv_tick_elaps(s_fetched_ms) < FETCH_MS) {
         return;
     }
-    s_next_fetch = now + FETCH_S;
-    if (!muse_hatch_turn_text(s_text, TEXT_CAP, &s_version)) {
+    s_fetched_ms = lv_tick_get();
+    int len = -1;
+#if CONFIG_MUSE_HATCH   /* without it replies are only captions */
+    len = muse_hatch_turn_text(s_text, TEXT_CAP, &s_version);
+#endif
+    if (len < 0) {
+        return;
+    }
+    if (!len) {
+        s_old = true;   /* a saved note going out, say: this one can still be finished */
         return;
     }
     muse_text_to_ascii(s_text, TEXT_CAP);
+    s_len = strlen(s_text);
     const char *was = lv_label_get_text(s_text_lbl);
-    if (strncmp(s_text, was, strlen(was)) != 0) {
+    if (s_old || strncmp(s_text, was, strlen(was)) != 0) {
         s_read = 0;
         show_paused(false);
     }
     lv_label_set_text(s_text_lbl, s_text);
     s_held = 0;
-    s_up = s_text[0] != '\0';
+    s_old = false;
+    s_up = s_len > 0;   /* not if it's all emoji, which the font lacks */
     lv_obj_set_flag(s_panel, LV_OBJ_FLAG_HIDDEN, !s_up);
 }
 
@@ -169,12 +169,12 @@ static void place(bool caption)
 /* Moves the text so that what's being read is in the middle; true once it's all been read. */
 static bool scroll(float dt)
 {
-    float total = (float)strlen(s_text);
+    float total = (float)s_len;
     lv_obj_update_layout(s_panel);
     float text_h = (float)lv_obj_get_height(s_text_lbl);
     float view_h = (float)lv_obj_get_content_height(s_panel);
     if (s_pressed) {
-        if (s_dragged) {
+        if (lv_indev_get_scroll_obj(s_indev) == s_panel) {
             s_read = (lv_obj_get_scroll_y(s_panel) + view_h / 2) * total / text_h;   /* carry on from there */
         }
         return false;
@@ -190,25 +190,25 @@ static bool scroll(float dt)
     return !s_paused && s_read >= total;
 }
 
-bool muse_reply_ui_tick(muse_mode_t mode, bool caption, float now)
+bool muse_reply_ui_tick(muse_mode_t mode, bool caption)
 {
     if (!s_text) {
         return false;
     }
-    float dt = LV_CLAMP(0, now - s_last_tick, 0.1f);   /* no leap after a page or sleep */
-    s_last_tick = now;
-    fetch(now);
+    float dt = LV_MIN(lv_tick_elaps(s_last_ms), 100) / 1000.0f;   /* no leap after a page or sleep */
+    s_last_ms = lv_tick_get();
+    fetch();
     if (mode == MUSE_MODE_LISTENING) {
         hide();
     }
     if (!s_up) {
         return false;
     }
-    bool replying = mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING;
+    bool replying = !s_old && (mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING);
     place(caption && !replying);
     bool read = scroll(dt);
-    if (!s_paused) {
-        muse_state_poke();   /* no going dark halfway; paused, the usual time applies */
+    if (!s_paused && !s_pressed) {
+        muse_state_poke();   /* no going dark halfway; paused or held, the usual time applies */
     }
     s_held = read && !replying ? s_held + dt : 0;
     if (s_held > HOLD_S) {
@@ -219,18 +219,19 @@ bool muse_reply_ui_tick(muse_mode_t mode, bool caption, float now)
 
 bool muse_reply_ui_touch(lv_event_code_t code, lv_indev_t *indev)
 {
+    s_indev = indev;
     lv_point_t p;
     lv_indev_get_point(indev, &p);
     if (code == LV_EVENT_PRESSED) {
         lv_area_t a;
         lv_obj_get_coords(s_panel, &a);
         s_pressed = s_up && !muse_state_asleep() && p.x >= a.x1 && p.x <= a.x2 && p.y >= a.y1 && p.y <= a.y2;
-        s_dragged = false;
         s_press_at = p;
         s_press_ms = lv_tick_get();
         return false;
     }
-    bool tap = s_pressed && code == LV_EVENT_RELEASED && !s_dragged && lv_tick_elaps(s_press_ms) < TAP_MAX_MS
+    bool tap = s_pressed && code == LV_EVENT_RELEASED && !lv_indev_get_scroll_obj(indev)
+               && lv_tick_elaps(s_press_ms) < TAP_MAX_MS
                && LV_ABS(p.x - s_press_at.x) + LV_ABS(p.y - s_press_at.y) <= TAP_MAX_MOVE;
     s_pressed = false;
     if (tap) {

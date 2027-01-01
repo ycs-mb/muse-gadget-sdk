@@ -999,6 +999,7 @@ static bool turn_start(uint32_t gen, bool text)
     }
     uint8_t *chunk = s_turn.chunk, *mp3 = s_turn.mp3, *note = s_turn.note;
     char *texts = s_turn.texts;
+    xSemaphoreTake(s_text_lock, portMAX_DELAY);
     s_turn = turn_t{};
     s_turn.chunk = chunk;
     s_turn.mp3 = mp3;
@@ -1006,6 +1007,8 @@ static bool turn_start(uint32_t gen, bool text)
     s_turn.texts = texts;
     s_turn.gen = gen;
     s_turn.text = text;
+    xSemaphoreGive(s_text_lock);
+    ++s_text_version;
     s_turn.tts_msg = -1;
     memset(s_marks, 0, sizeof(s_marks));
     s_reply_shown[0] = '\0';
@@ -1396,7 +1399,10 @@ static void message_done(int i, const char *final_text)
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
         return;
     }
-    if (!m.len && final_text && final_text[0]) {
+    if (final_text && strlen(final_text) > m.len) {
+        /* None of it came in pieces, or one was missed. */
+        m.len = 0;
+        m.tail[0] = '\0';
         append_text(m, final_text);
     }
     if (m.len && m.tts == TTS_NONE) {
@@ -2215,30 +2221,30 @@ extern "C" bool muse_hatch_turn_caption(size_t played, char *out, size_t cap)
     return muse_hatch_caption_at(text, at, out, cap);
 }
 
-extern "C" bool muse_hatch_turn_text(char *out, size_t cap, uint32_t *version)
+extern "C" int muse_hatch_turn_text(char *out, size_t cap, uint32_t *version)
 {
     uint32_t v = s_text_version.load();
     if (v == *version) {
-        return false;
+        return -1;
     }
     *version = v;   /* read first: text added meanwhile is picked up next time */
-    out[0] = '\0';
+    size_t len = 0;
     xSemaphoreTake(s_text_lock, portMAX_DELAY);
     for (int i = 0; i < s_turn.nmsgs && s_turn.texts && !s_turn.text; i++) {
         const char *text = s_turn.texts + i * TEXT_MAX;
         if (!s_turn.msgs[i].len) {
             continue;
         }
-        if (out[0]) {
-            strlcat(out, "\n\n", cap);
-        }
-        strlcat(out, text, cap);
-        if (s_turn.msgs[i].len > strlen(text)) {
-            strlcat(out, "... (the rest is in the Muse app)", cap);
+        bool cut = s_turn.msgs[i].len > strlen(text);
+        len += snprintf(out + len, cap - len, "%s%s%s", len ? "\n\n" : "", text,
+                        cut ? "... (the rest is in the Muse app)" : "");
+        if (len >= cap) {
+            len = cap - 1;
+            break;
         }
     }
     xSemaphoreGive(s_text_lock);
-    return true;
+    return (int)len;
 }
 
 extern "C" size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms)
