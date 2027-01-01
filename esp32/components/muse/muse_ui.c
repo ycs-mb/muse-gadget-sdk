@@ -47,9 +47,15 @@
 #include "muse_notes_ui.h"
 #endif
 #include "muse_pixel.h"
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+#include "muse_reply_ui.h"
+#endif
 #include "muse_settings.h"
 #include "muse_settings_ui.h"
 #include "muse_state.h"
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+#include "muse_volume_ui.h"
+#endif
 #include "muse_wifi.h"
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
@@ -734,6 +740,13 @@ static bool on_cancel_icon(const lv_point_t *p)
     return p->x >= a.x1 - 16 && p->x <= a.x2 + 16 && p->y >= a.y1 - 16 && p->y <= a.y2 + 16;
 }
 
+/* Something else has the touches: a picture, the menu, the pairing card, Settings, or the X of a locked recording. */
+static bool reply_covered(void)
+{
+    return s_image_dsc.data || muse_menu_is_open() || !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)
+           || lv_tileview_get_tile_active(s_tv) != s_face || muse_state_recording_locked();
+}
+
 static void touch_talk_check(lv_timer_t *t)
 {
     (void)t;
@@ -746,9 +759,10 @@ static void touch_talk_check(lv_timer_t *t)
     int moved = LV_ABS(p.x - s_touch_start.x) + LV_ABS(p.y - s_touch_start.y);
     bool home = lv_tileview_get_tile_active(s_tv) == s_face;
     bool menu = muse_menu_is_open();
-    if (moved > 30 || !home || menu || s_touch_start.x < s_w / 2) {
+    bool reply = muse_reply_ui_pressed();   /* a slow tap or drag there, on either half */
+    if (moved > 30 || lv_indev_get_scroll_obj(s_indev) || !home || menu || reply || s_touch_start.x < s_w / 2) {
         /* The left half is tap-to-lock, never hold-to-talk. */
-        ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d x %d", moved, home, menu,
+        ESP_LOGI(TAG, "touch hold ignored: moved %d home %d menu %d reply %d x %d", moved, home, menu, reply,
                  (int)s_touch_start.x);
         return;
     }
@@ -759,6 +773,11 @@ static void touch_talk_check(lv_timer_t *t)
 
 static void on_touch_talk(lv_event_t *e)
 {
+    /* A tap on Muse's reply pauses it rather than lock a recording. */
+    bool not_its = s_touch_talking || reply_covered();
+    if (muse_reply_ui_touch(not_its ? LV_EVENT_PRESS_LOST : lv_event_get_code(e), s_indev)) {
+        return;
+    }
     switch (lv_event_get_code(e)) {
     case LV_EVENT_PRESSED:
         lv_indev_get_point(s_indev, &s_touch_start);
@@ -806,7 +825,7 @@ static void on_touch_talk(lv_event_t *e)
                 on_speaker = p.x >= a.x1 - 12 && p.x <= a.x2 + 12 && p.y >= a.y1 - 12
                              && p.y <= a.y2 + 12;
             }
-            if (moved <= 30 && !on_speaker) {
+            if (moved <= 30 && !on_speaker && !lv_indev_get_scroll_obj(s_indev)) {
                 ESP_LOGI(TAG, "touch tap left: lock toggle");
                 muse_input_touch_lock();
             }
@@ -1248,6 +1267,14 @@ static void build_screen(void)
         lv_obj_set_size(s_bar, 0, 3);
         lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, 0);
         lv_obj_align(s_bar, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+        /* Muse's reply, down to the split-talk icons. */
+        lv_obj_update_layout(face);
+        lv_area_t lock, talk;
+        lv_obj_get_coords(s_lock_icon, &lock);
+        lv_obj_get_coords(s_talk_icon, &talk);
+        muse_reply_ui_build(face, LV_MIN(lock.y1, talk.y1) - 6);
+#endif
         return;
     }
     /* Fixed height: a longer caption ends in dots rather than growing into the ring. */
@@ -1354,6 +1381,10 @@ static void on_any_press(lv_event_t *e)
 static void build_overlays(void)
 {
     lv_obj_t *scr = lv_screen_active();
+
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    muse_volume_ui_build();   /* first: under the pairing card and the sleep cover */
+#endif
 
     /* Page dots. */
     for (int i = 0; i < PAGES && s_tv; i++) {
@@ -1824,10 +1855,17 @@ static void update_status(muse_mode_t mode, float now)
         set_answer(answer);
         fresh = true;   /* the caption moves between labels */
     }
+    bool repeats = false;   /* the whole reply is up: a caption with a page of it isn't needed */
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    static bool repeated;
+    repeats = muse_reply_ui_tick(mode, caption[0] != '\0');
+    fresh |= repeats != repeated;
+    repeated = repeats;
+#endif
     if (fresh) {
         lv_obj_t *lbl = answer >= 0 ? s_reply_lbl : s_caption_lbl;
         lv_label_set_text(lbl, caption);
-        lv_obj_set_flag(lbl, LV_OBJ_FLAG_HIDDEN, !caption[0]);
+        lv_obj_set_flag(lbl, LV_OBJ_FLAG_HIDDEN, !caption[0] || repeats);
         if (s_reply_lbl) {
             lv_obj_add_flag(answer >= 0 ? s_caption_lbl : s_reply_lbl, LV_OBJ_FLAG_HIDDEN);
         }
@@ -2007,6 +2045,9 @@ static void frame_tick(lv_timer_t *timer)
     }
     update_turn(mode);
     update_chrome(now);
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    muse_volume_ui_tick();
+#endif
     if (muse_menu_tick(now)) {
         image_hide_locked();
         return;   /* the menu covers the face */

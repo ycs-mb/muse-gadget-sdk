@@ -17,12 +17,15 @@
 /* Runs voice notes through muse_chat_session.cpp for test_muse_chat_session.py,
  * standing in for the VM. The argument says what becomes of the note; prints
  * whether all of it went up, whether muse_hatch_turn_uploaded() says so, and the
- * last event. */
+ * last event. With "reply", the other arguments are steps of a conversation:
+ * see reply_step(). */
 #include "../components/muse/muse_chat_session.cpp"
 
 #include <string>
+#include <thread>
 
 static ClientSession *s_vm_end;
+static bool s_speaker_on = true;
 
 /* What the session task does between commands. */
 static void step(void)
@@ -70,6 +73,107 @@ static const char *last_event(void)
     return names[last];
 }
 
+/* An event from the VM about the reply's message `id`, as its line of JSON would be read. */
+static void event(const char *name, std::string id, const char *key, std::string text)
+{
+    cJSON content = { .valuestring = text.data(), .string = (char *)key };
+    cJSON message = { .next = &content, .valuestring = id.data(), .string = (char *)"message_id" };
+    cJSON payload = { .child = &message, .string = (char *)"payload" };
+    cJSON what = { .next = &payload, .valuestring = (char *)name, .string = (char *)"event" };
+    cJSON type = { .next = &what, .valuestring = (char *)"event", .string = (char *)"type" };
+    cJSON line = { .child = &type };
+    on_event(&line);
+}
+
+/* Prints the reply's text if there's been more since the last read. */
+static void read_reply(size_t cap)
+{
+    static uint32_t version;
+    std::string out(cap + 64, '\x7f');
+    int len = muse_hatch_turn_text(out.data(), cap, &version);
+    if (len <= 0) {
+        printf(len ? "no change" : "none yet");
+    } else if (out.find_first_not_of('\x7f', cap) != std::string::npos || !memchr(out.data(), '\0', cap)) {
+        printf("overrun");
+    } else if (strlen(out.c_str()) != (size_t)len) {
+        printf("wrong length");
+    } else {
+        printf("%s", out.c_str());
+    }
+    putchar('\0');
+}
+
+/* Corrects a message over and over while another task reads the reply and its
+ * caption: each read must give one of the two texts, whole. */
+static void race(void)
+{
+    static const std::string TEXTS[] = { std::string(3000, 'a'), std::string(2000, 'b') };
+    std::atomic<bool> stop{false};
+    std::atomic<int> reads{0}, bad{0};
+    add_text(s_turn.msgs[bind_msg("a", nullptr)], TEXTS[0].c_str());
+    std::thread reader([&] {
+        uint32_t version = 0;
+        std::string out(MUSE_HATCH_TURN_TEXT_MAX, '\0');
+        char page[200];
+        while (!stop) {
+            if (muse_hatch_turn_text(out.data(), out.size(), &version) >= 0) {
+                reads++;
+                bad += out.c_str() != TEXTS[0] && out.c_str() != TEXTS[1];
+            }
+            bad += !muse_hatch_turn_caption(0, page, sizeof(page));
+        }
+    });
+    for (int i = 1; i < 20000 || reads < 100; i++) {
+        s_turn.msgs[0].done = false;
+        message_done(0, TEXTS[i % 2].c_str());
+    }
+    stop = true;
+    reader.join();
+    printf(bad ? "%d of %d reads were wrong" : "ok", bad.load(), reads.load());
+    putchar('\0');
+}
+
+/* One step: "speaker:on|off"; "ask", a new voice note, up and acked; an event,
+ * "start|text|done|assistant:<message id>:<text>"; "speak", which prints how many
+ * speech requests are open; "read:<cap>"; "race". What's printed ends in a NUL. */
+static void reply_step(const std::string &arg)
+{
+    size_t colon = arg.find(':');
+    std::string op = arg.substr(0, colon);
+    std::string rest = colon == std::string::npos ? "" : arg.substr(colon + 1);
+    colon = rest.find(':');
+    std::string id = rest.substr(0, colon);
+    std::string text = colon == std::string::npos ? "" : rest.substr(colon + 1);
+    if (op == "speaker") {
+        s_speaker_on = rest == "on";
+    } else if (op == "ask") {
+        speak(1);
+        muse_hatch_turn_end();
+        step();
+        answer(ServiceFrameKind::Response, 200);
+    } else if (op == "start") {
+        event("delta.message_start", id, "text", text);
+    } else if (op == "text") {
+        event("delta.text_append", id, "text", text);
+    } else if (op == "done") {
+        event("delta.message_done", id, "display_text", text);
+    } else if (op == "assistant") {
+        event("message.assistant", id, "content", text);
+    } else if (op == "speak") {
+        start_tts();
+        int open = 0;
+        for (const stream_t &s : s_streams) {
+            open += s.kind == K_TTS;
+        }
+        printf("%d", open);
+        putchar('\0');
+    } else if (op == "read") {
+        read_reply(std::stoul(rest));
+    } else if (op == "race") {
+        race();
+    }
+}
+
 int main(int argc, char **argv)
 {
     std::string what = argc > 1 ? argv[1] : "";
@@ -80,6 +184,14 @@ int main(int argc, char **argv)
     s_conn.session = s_vm_end;
     s_conn.next_id = 1;
     s_connected = true;
+
+    if (what == "reply") {
+        for (int i = 2; i < argc; i++) {
+            reply_step(argv[i]);
+        }
+        fflush(stdout);
+        _Exit(0);
+    }
 
     int secs = what == "long" ? 30 : 2;
     speak(secs);
@@ -130,7 +242,7 @@ void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]) { out[0] = '\0'; }
 void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]) { out[0] = '\0'; }
 void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]) { out[0] = '\0'; }
 size_t muse_settings_hatch_token_len(void) { return 0; }
-bool muse_settings_speaker_on(void) { return true; }
+bool muse_settings_speaker_on(void) { return s_speaker_on; }
 bool muse_wifi_connected(void) { return true; }
 bool muse_link_hatch_linked(void) { return true; }
 bool muse_link_hatch_vm(const char *, char *, size_t, char *, size_t, char **) { return false; }

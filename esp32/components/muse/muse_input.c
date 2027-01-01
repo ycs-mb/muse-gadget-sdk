@@ -410,7 +410,11 @@ static void volume_key(int dir)
     v = v < 0 ? 0 : v > 100 ? 100 : v;
     muse_settings_set_volume(v);
     ESP_LOGI(TAG, "volume %d", v);
+#ifdef CONFIG_MUSE_BOARD_CHEEKO_GOTCHI
+    muse_state_note_volume_key();   /* shown by muse_volume_ui.c */
+#else
     muse_state_set_caption("VOLUME %d", v);
+#endif
 }
 
 static void input_task(void *arg)

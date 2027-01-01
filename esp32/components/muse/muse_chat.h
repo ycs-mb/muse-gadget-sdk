@@ -108,6 +108,15 @@ muse_hatch_ev_t muse_hatch_turn_event(char *text, size_t cap);
  */
 bool muse_hatch_turn_caption(size_t played, char *out, size_t cap);
 
+/*
+ * The whole reply so far, from any task: its messages in order, a blank line
+ * between them. Returns -1 if nothing has changed since *version (start at 0),
+ * otherwise copies it and returns its length: 0, and `out` left as it was, if a
+ * new turn has begun and has no reply yet (CONFIG_MUSE_HATCH only).
+ */
+#define MUSE_HATCH_TURN_TEXT_MAX (33 * 1024)   /* room for the longest */
+int muse_hatch_turn_text(char *out, size_t cap, uint32_t *version);
+
 /* Reply speech as 16 kHz mono. Waits up to wait_ms for some; returns frames read. */
 size_t muse_hatch_turn_read(int16_t *pcm, size_t frames, int wait_ms);
 

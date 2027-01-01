@@ -82,6 +82,11 @@ bool muse_state_on_battery(void);
 /* Bench tests over USB (">nap"): count as on battery until turned off. */
 void muse_state_set_as_if_battery(bool on);
 
+/* A volume key was pressed: the screen shows the volume (muse_volume_ui.c). */
+void muse_state_note_volume_key(void);
+/* How long ago, in seconds; huge if never. */
+float muse_state_volume_key_secs(void);
+
 /* Any user interaction: keeps Muse awake. */
 void muse_state_poke(void);
 float muse_state_idle_secs(void);

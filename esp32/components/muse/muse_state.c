@@ -38,6 +38,7 @@ static volatile float s_level;
 static volatile float s_progress;
 static volatile int64_t s_last_poke_us;
 static volatile int64_t s_happy_until_us;
+static volatile int64_t s_volume_key_us = INT64_MIN / 2;   /* never */
 static volatile bool s_asleep;
 static volatile bool s_recording_locked;
 
@@ -193,6 +194,16 @@ void muse_state_set_as_if_battery(bool on)
         s_as_if_battery = on;
         muse_state_nudge();
     }
+}
+
+void muse_state_note_volume_key(void)
+{
+    s_volume_key_us = esp_timer_get_time();
+}
+
+float muse_state_volume_key_secs(void)
+{
+    return secs_since(s_volume_key_us);
 }
 
 void muse_state_poke(void)
