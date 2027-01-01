@@ -243,6 +243,11 @@ A few things worth knowing:
   ([`gotchi2-release.yml`](../.github/workflows/gotchi2-release.yml)). The
   device installs it from Settings > Update. Its screen leaves out the `999.`,
   so `999.1.3` shows as `1.3`; the tag, the logs and the Muse app keep it all.
+- Every CGotchi V2 release needs a note that says what changed. Before tagging,
+  merge it into `cgotchi-muse` as `release-notes/<tag>.md`, such as
+  [`gotchi2-v999.1.10.md`](release-notes/gotchi2-v999.1.10.md). It is published
+  as written, and the workflow adds the version, image SHA-256 and public key
+  below it. If the note is missing or blank, the run stops before the build.
 
 ## Tests
 
