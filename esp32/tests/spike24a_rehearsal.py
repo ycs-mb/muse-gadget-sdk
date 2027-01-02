@@ -9,8 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tests import test_spike24a_tool as t   # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_spike24a_tool as t   # noqa: E402
 
 gs, built = t.gs, Path(sys.argv[1]).resolve()
 spike = (built / "cgotchi24a-spike.bin").read_bytes()
