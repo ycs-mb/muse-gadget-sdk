@@ -130,7 +130,7 @@ jobs:
           cp build/muse-gadget.bin out/cgotchi24a-spike.bin
           cp build/muse-gadget.elf out/cgotchi24a-spike.elf
           cp build/sdkconfig out/cgotchi24a-spike.sdkconfig
-          cp build/partition_table/partition-table.bin build/ota_data_initial.bin out/ || true
+          cp tools/spike24a/gotchi_spike.py out/
           cd out && sha256sum * | tee SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -71,7 +71,7 @@
 #include "muse_voice.h"
 #include "muse_wifi.h"
 
-static const char *TAG = "spike";
+static const char *TAG = "link.spike";
 
 #define NS "spike24a"
 #define MODE_DEINIT 1
