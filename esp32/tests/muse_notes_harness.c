@@ -536,14 +536,18 @@ static void set_up(void)
 
 static muse_notes_saved_t record_ms(int ms, bool keep)
 {
+    CHECK(!muse_notes_unsaved() && !muse_notes_saving());
     CHECK(muse_notes_begin());
+    CHECK(muse_notes_unsaved() && !muse_notes_saving());
     s_to_come = (size_t)ms * 16;
     s_will_keep = keep;
     s_whole = true;
     muse_notes_saved_t saved = record_note();
+    CHECK(muse_notes_unsaved());   /* only muse_notes_end() settles it */
     s_saved = saved;
     s_done->count = 0;
     CHECK(muse_notes_end(keep, true) == saved);
+    CHECK(!muse_notes_unsaved() && !muse_notes_saving());
     s_done->count = 0;
     return saved;
 }

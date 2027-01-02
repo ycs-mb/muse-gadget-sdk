@@ -131,7 +131,8 @@ static const char *TAG = "muse_chat_session";
 
 /* ---- Voice task <-> session task ---- */
 
-enum cmd_type_t : uint8_t { CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE };
+enum cmd_type_t : uint8_t { CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE,
+                          CMD_CLOSE };
 
 struct cmd_t {
     cmd_type_t type;
@@ -1987,6 +1988,12 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_WAKE:   /* only ends hatch_task's resting wait */
         break;
+    case CMD_CLOSE:
+        if (s_turn.phase == P_IDLE) {
+            disconnect("radio window");
+            s_auto_next_us = 0;   /* again as soon as Wi-Fi is back */
+        }
+        break;
     }
 }
 
@@ -2080,6 +2087,18 @@ static void drain_out(void)
     static int16_t junk[256];
     while (xStreamBufferReceive(s_out, junk, sizeof(junk), 0)) {
     }
+}
+
+/* SPIKE: awake, the session task only notices lost Wi-Fi at its next ping, so a
+ * radio window has to close the session itself to get its memory back. */
+extern "C" void muse_hatch_spike_close(void)
+{
+    post(CMD_CLOSE, 0);
+}
+
+extern "C" bool muse_hatch_spike_up(void)
+{
+    return s_connected;
 }
 
 extern "C" void muse_hatch_start(void)

@@ -847,8 +847,45 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
     return companion_rc;
 }
 
+#if CONFIG_MUSE_BLE_SPIKE
+// SPIKE: a silent stand-in for a relay window. Flags and the notes service's
+// UUID only, and nobody can connect, so no phone is disturbed and none of the
+// setup services can be reached.
+static bool s_spike;
+static const ble_uuid128_t NOTES_UUID = BLE_UUID128_INIT(
+    0x00, 0x79, 0x6c, 0x6c, 0x6f, 0x6a, 0x00, 0x80,
+    0x00, 0x40, 0x10, 0x00, 0x65, 0x73, 0x75, 0x4d);
+
+static void spike_advertise(void) {
+    struct ble_hs_adv_fields adv = {0};
+    adv.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    adv.uuids128 = (ble_uuid128_t *)&NOTES_UUID;
+    adv.num_uuids128 = 1;
+    adv.uuids128_is_complete = 1;
+    struct ble_gap_adv_params advp = {
+        .conn_mode = BLE_GAP_CONN_MODE_NON, .disc_mode = BLE_GAP_DISC_MODE_GEN,
+        .itvl_min = BLE_GAP_ADV_ITVL_MS(100), .itvl_max = BLE_GAP_ADV_ITVL_MS(100),
+    };
+    int rc = ble_gap_adv_set_fields(&adv);
+    if (rc == 0) {
+        rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &advp, gap_event_cb, NULL);
+    }
+    if (rc != 0) ESP_LOGE(TAG, "spike advertising rc=%d", rc);
+    s_advertising_active = rc == 0;
+}
+
+void ble_server_set_spike(bool on) { s_spike = on; }
+bool ble_server_is_advertising(void) { return s_advertising_active; }
+#endif
+
 static void start_advertising(void) {
     if (s_shutting_down) return;
+#if CONFIG_MUSE_BLE_SPIKE
+    if (s_spike) {
+        if (!s_advertising_active) spike_advertise();
+        return;
+    }
+#endif
     // The companion service keeps the device visible after setup.
     if (!s_companion_advertising) {
         if (config_setup_complete()) return;
@@ -928,8 +965,8 @@ static void host_task(void *arg) {
     nimble_port_freertos_deinit();
 }
 
-void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
-    if (s_started) return;
+esp_err_t ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
+    if (s_started) return ESP_OK;
     if (cb) {
         s_cb = *cb;
     } else {
@@ -939,15 +976,21 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     if (!s_rx_mutex) s_rx_mutex = xSemaphoreCreateMutex();
     if (!s_rx_mutex) {
         ESP_LOGE(TAG, "failed to create RX mutex");
-        return;
+        return ESP_ERR_NO_MEM;
     }
-    s_tx_mutex = xSemaphoreCreateMutex();
+    if (!s_tx_mutex) s_tx_mutex = xSemaphoreCreateMutex();
     s_shutting_down = false;
     s_synced = false;
     s_advertising_enabled = false;
     s_advertising_active = false;
 
-    nimble_port_init();
+    // Without the stack every call below would crash, so stop here. It fails
+    // when the controller can't get its memory, and frees what it had taken.
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init: %s", esp_err_to_name(err));
+        return err;
+    }
     ble_svc_gap_init();
     ble_svc_gatt_init();
 
@@ -977,7 +1020,39 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
 
     nimble_port_freertos_init(host_task);
     s_started = true;
+    return ESP_OK;
 }
+
+#if CONFIG_MUSE_BLE_SPIKE
+// SPIKE: as ble_server_full_shutdown(), but the controller's memory stays ours
+// (esp_bt_mem_release() is for good), so ble_server_start() works again after,
+// and a failure is reported rather than restarting the device.
+esp_err_t ble_server_stop(void) {
+    if (!s_started || s_shutting_down) return ESP_ERR_INVALID_STATE;
+    s_shutting_down = true;
+    s_advertising_enabled = false;
+    (void)ble_gap_adv_stop();
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        (void)ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    int rc = nimble_port_stop();
+    if (rc != 0) {
+        ESP_LOGE(TAG, "nimble_port_stop rc=%d", rc);
+        s_shutting_down = false;
+        return ESP_FAIL;
+    }
+    esp_err_t err = nimble_port_deinit();
+    if (err != ESP_OK) ESP_LOGE(TAG, "nimble_port_deinit: %s", esp_err_to_name(err));
+    s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    s_subscribed = false;
+    s_started = false;
+    s_synced = false;
+    s_advertising_active = false;
+    s_shutting_down = false;
+    return err;
+}
+#endif
 
 typedef struct {
     struct ble_npl_event event;

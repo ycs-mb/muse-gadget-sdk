@@ -31,6 +31,9 @@
 
 #include "app.h"
 #include "ble_server.h"
+#if CONFIG_MUSE_BLE_SPIKE
+#include "ble_spike.h"
+#endif
 #include "config_store.h"
 #include "identity.h"
 #include "noise_control.h"
@@ -528,6 +531,9 @@ static void keeper_task(void *arg) {
     stack_monitor_t stack = STACK_MONITOR_INIT;
 
     for (;;) {
+#if CONFIG_MUSE_BLE_SPIKE
+        ble_spike_keeper_park();
+#endif
         if (pending & (KEEP_SAVE | KEEP_FORGET)) {
             save_saved(pending, &next_try);
             reload_creds(&joined_gen);

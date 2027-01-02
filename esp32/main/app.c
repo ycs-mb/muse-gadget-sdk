@@ -48,6 +48,9 @@
 #include "wifi_known.h"
 #include "customer_product_info.h"
 #include "ble_server.h"
+#if CONFIG_MUSE_BLE_SPIKE
+#include "ble_spike.h"
+#endif
 #include "factory_test.h"
 #include "vm_api.h"
 #include "vm_connect.h"
@@ -135,7 +138,7 @@ static uint8_t s_vm_auth_refusals = 0;
 static bool s_vm_auth_refresh_pending = false;
 static atomic_bool s_setup_reset_pending = ATOMIC_VAR_INIT(false);
 static bool s_ble_started = false;
-static bool s_ota_pending_verify = false;
+static volatile bool s_ota_pending_verify = false;
 static uint32_t s_confirm_generation = 0;
 static uint32_t s_confirm_session_generation = 0;
 static TaskHandle_t s_confirm_timeout_task = NULL;
@@ -2134,6 +2137,10 @@ static void on_button_long_press(void) {
 #if CONFIG_MUSE_ENABLED
 // ---- Muse hooks (app.h) -----------------------------------------------------
 
+bool app_update_unconfirmed(void) {
+    return s_ota_pending_verify;
+}
+
 void app_wifi_set_credentials(const char *ssid, const char *password, bool hidden) {
     if (!ssid || !ssid[0]) {
         wifi_known_forget_all();
@@ -2424,6 +2431,7 @@ static void ota_verify_task(void *arg) {
         if (noise_ctrl_is_connected()) {
             if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
                 ESP_LOGI(TAG, "OTA image validated (control WS up)");
+                s_ota_pending_verify = false;
             } else {
                 ESP_LOGE(TAG, "esp_ota_mark_app_valid_cancel_rollback failed");
             }
@@ -2485,6 +2493,9 @@ void app_run(void) {
     }
 
     config_store_init();
+#if CONFIG_MUSE_BLE_SPIKE
+    ble_spike_init();
+#endif
     wifi_known_init();
 
     identity_init();
@@ -2661,6 +2672,10 @@ void app_run(void) {
         start_ble_setup_server_if_needed();
 #endif
     }
+
+#if CONFIG_MUSE_BLE_SPIKE
+    if (ble_spike_relay_boot()) ble_spike_relay_run();   // and restarts
+#endif
 
     // Dev override: CONFIG_HOMEHUB_WIFI_SSID lets us skip BLE provisioning
     // entirely so we can iterate on tunnel throughput without re-pairing

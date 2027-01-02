@@ -56,6 +56,10 @@ bool app_wifi_nap(void);
 void app_ble_companion_set(bool advertise);
 // A talk-button press. Returns true when it confirmed a pending pairing.
 bool app_confirm_pairing_press(void);
+// Whether this firmware still waits for its health check, so that a restart now
+// would go back to the one before. Safe on a PSRAM stack, which asking
+// esp_ota_get_state_partition() isn't: that maps flash.
+bool app_update_unconfirmed(void);
 // Full setup reset and reboot, from a worker task.
 void app_reset_setup_async(void);
 #endif

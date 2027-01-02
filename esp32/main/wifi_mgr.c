@@ -406,6 +406,54 @@ void wifi_mgr_disconnect(void) {
     xEventGroupClearBits(s_events, BIT_CONNECTED | BIT_GOT_IP);
 }
 
+#if CONFIG_MUSE_BLE_SPIKE
+// SPIKE (CGOTCHI-24A): the radio all the way off and back. The scan mutex is
+// held in between, so no scan or join can start the radio under Bluetooth.
+// Both calls come from the same task.
+static wifi_ps_type_t s_ps_before = WIFI_PS_NONE;
+
+esp_err_t wifi_mgr_radio_off(bool deinit) {
+    if (!s_inited) return ESP_ERR_INVALID_STATE;
+    atomic_store_explicit(&s_connect_pending, true, memory_order_release);
+    TickType_t t0 = xTaskGetTickCount();
+    while (xSemaphoreTake(s_scan_mutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+        esp_wifi_scan_stop();
+        if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(5000)) {
+            atomic_store_explicit(&s_connect_pending, false, memory_order_release);
+            return ESP_ERR_TIMEOUT;
+        }
+    }
+    wifi_mgr_disconnect();
+    for (int i = 0; i < 40 && !atomic_load(&s_sta_idle); i++) vTaskDelay(pdMS_TO_TICKS(25));
+    if (esp_wifi_get_ps(&s_ps_before) != ESP_OK) s_ps_before = WIFI_PS_NONE;
+    esp_err_t err = esp_wifi_stop();
+    if (err == ESP_OK && deinit) err = esp_wifi_deinit();
+    return err;
+}
+
+esp_err_t wifi_mgr_radio_on(bool init) {
+    esp_err_t err = ESP_OK;
+    if (init) {
+        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+        wifi_country_t country = {
+            .cc = "US", .schan = 1, .nchan = 13,
+            .policy = WIFI_COUNTRY_POLICY_MANUAL,
+        };
+        err = esp_wifi_init(&cfg);
+        if (err == ESP_OK) err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        if (err == ESP_OK) err = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (err == ESP_OK) err = esp_wifi_set_country(&country);
+    }
+    if (err == ESP_OK) err = esp_wifi_start();
+    if (err == ESP_OK) esp_wifi_set_ps(s_ps_before);
+    // On failure too: the next try must be able to get in.
+    atomic_store(&s_sta_idle, true);
+    atomic_store_explicit(&s_connect_pending, false, memory_order_release);
+    xSemaphoreGive(s_scan_mutex);
+    return err;
+}
+#endif
+
 bool wifi_mgr_joining(char *ssid, size_t cap) {
     portENTER_CRITICAL(&s_join_lock);
     bool joining = s_join_ssid[0] != '\0';

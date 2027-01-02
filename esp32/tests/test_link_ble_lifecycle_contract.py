@@ -322,7 +322,7 @@ int main(void) {
 
     def test_ble_server_copies_callbacks_instead_of_borrowing_stack_pointer(self) -> None:
         source = BLE_SERVER_C.read_text()
-        start = _function_body(source, "void ble_server_start(")
+        start = _function_body(source, "esp_err_t ble_server_start(")
 
         self.assertIn("static ble_callbacks_t s_cb", source)
         self.assertNotIn("static const ble_callbacks_t *s_cb", source)

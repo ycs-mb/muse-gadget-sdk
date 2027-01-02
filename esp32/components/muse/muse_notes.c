@@ -90,6 +90,8 @@ static int64_t s_recorded_at;
 static volatile bool s_stop, s_keep, s_whole;
 static volatile muse_notes_saved_t s_saved;
 static size_t s_dropped;                    /* samples the recorder was too slow for */
+static volatile bool s_unsaved;             /* from muse_notes_begin() until muse_notes_end() is done */
+static volatile int64_t s_began_us;
 
 static struct {
     OpusEncoder *opus;
@@ -277,6 +279,8 @@ bool muse_notes_begin(void)
     s_recorded_at = now > CLOCK_SET ? now : 0;
     s_dropped = 0;
     s_stop = s_keep = false;
+    s_began_us = esp_timer_get_time();
+    s_unsaved = true;
     xTaskNotifyGive(s_recorder);
     return true;
 }
@@ -297,6 +301,7 @@ muse_notes_saved_t muse_notes_end(bool keep, bool whole)
     s_keep = keep;
     s_stop = true;
     xSemaphoreTake(s_done, portMAX_DELAY);
+    s_unsaved = false;   /* in flash, or dropped on purpose */
     if (keep) {
         portENTER_CRITICAL(&s_mux);
         s_newest_us = esp_timer_get_time();
@@ -612,6 +617,22 @@ void muse_notes_status(muse_notes_status_t *out)
     portENTER_CRITICAL(&s_mux);
     *out = s_status;
     portEXIT_CRITICAL(&s_mux);
+}
+
+bool muse_notes_unsaved(void)
+{
+    return s_unsaved;
+}
+
+bool muse_notes_saving(void)
+{
+    return s_unsaved && s_stop;
+}
+
+void muse_notes_last_start(int64_t *began_us, size_t *dropped)
+{
+    *began_us = s_began_us;
+    *dropped = s_dropped;
 }
 
 bool muse_notes_sending(void)

@@ -57,3 +57,8 @@ void muse_input_touch_talk(bool down);
 /* Tapping the left half of the home screen toggles locked recording (muse_ui). */
 void muse_input_touch_lock(void);
 void muse_input_touch_cancel(void);
+
+#if CONFIG_MUSE_BLE_SPIKE
+/* ">spike..." lines go here, without the "spike". */
+void muse_input_spike_commands(bool (*handler)(const char *line));
+#endif

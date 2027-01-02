@@ -43,3 +43,98 @@ jobs:
           name: release-sdkconfig
           path: esp32/build-release/sdkconfig
           retention-days: 30
+
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    defaults:
+      run:
+        shell: bash
+        working-directory: esp32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install host crypto library
+        working-directory: .
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libmbedtls-dev pkg-config
+      - name: Fetch managed components
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build-host-tests -DSDKCONFIG=build-host-tests/sdkconfig reconfigure > /dev/null
+      - name: Run host tests
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          python -m unittest discover -s tests -p 'test_*.py'
+
+  # The same profile as a release, so that the spike's hooks are shown to leave
+  # an ordinary build alone. Nothing of it is kept.
+  ordinary-build:
+    name: Ordinary build still compiles
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    defaults:
+      run:
+        shell: bash
+        working-directory: esp32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          DEFAULTS: sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2;devices/sdkconfig.muse-cheeko-gotchi-v2-release
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build -DIDF_TARGET=esp32s3 -DSDKCONFIG=build/sdkconfig \
+            -DSDKCONFIG_DEFAULTS="$DEFAULTS" build > build.log || { grep -E 'error|FAILED' -A8 build.log | head -80; exit 1; }
+          tail -5 build.log
+          ! grep -q 'MUSE_BLE_SPIKE=y' build/sdkconfig
+          ! grep -qa '@spike' build/muse-gadget.bin
+
+  spike-build:
+    name: Build the spike (USB only, unsigned)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    defaults:
+      run:
+        shell: bash
+        working-directory: esp32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          DEFAULTS: sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2;devices/sdkconfig.muse-cheeko-gotchi-v2-release;devices/sdkconfig.cgotchi24a-spike
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build -DIDF_TARGET=esp32s3 -DSDKCONFIG=build/sdkconfig -DPROJECT_VER=999.0.24 \
+            -DSDKCONFIG_DEFAULTS="$DEFAULTS" build > build.log || { grep -E 'error|FAILED' -A8 build.log | head -80; exit 1; }
+          tail -5 build.log
+          grep -E 'warning:' build.log | sort -u | head -20 || true
+      # The artifact is downloadable, so it must never carry an SDK token.
+      - name: Check it
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          grep -qx 'CONFIG_GADGET_SDK_TOKEN=""' build/sdkconfig
+          grep -qx 'CONFIG_MUSE_BLE_SPIKE=y' build/sdkconfig
+          grep -qx 'CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y' build/sdkconfig
+          test "$(stat -c %s build/muse-gadget.bin)" -le $((4 * 1024 * 1024))
+          esptool.py version || esptool version
+          esptool.py --chip esp32s3 image_info build/muse-gadget.bin || esptool image-info build/muse-gadget.bin
+          mkdir out
+          cp build/muse-gadget.bin out/cgotchi24a-spike.bin
+          cp build/muse-gadget.elf out/cgotchi24a-spike.elf
+          cp build/sdkconfig out/cgotchi24a-spike.sdkconfig
+          cp build/partition_table/partition-table.bin build/ota_data_initial.bin out/ || true
+          cd out && sha256sum * | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cgotchi24a-spike
+          path: esp32/out
+          if-no-files-found: error
+          retention-days: 30

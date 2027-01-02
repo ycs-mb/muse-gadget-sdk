@@ -50,3 +50,7 @@ bool muse_voice_resting(void);
 /* Voice notes recorded out of Hatch's reach wait to go, the oldest from the
  * last half hour: worth keeping Wi-Fi up for. */
 bool muse_voice_notes_waiting(void);
+/* True while audio recorded for Muse is only in RAM, however old: a restart would lose it. */
+bool muse_voice_holds_audio(void);
+/* While on, presses start no recording (just before a restart). */
+void muse_voice_block(bool block);

@@ -77,6 +77,14 @@ typedef struct {
 /* Cheap and safe from any task. */
 void muse_notes_status(muse_notes_status_t *out);
 
+/* True while a restart would lose a recording: from its start until it's in flash, including what
+ * waits in PSRAM for older notes to make room. */
+bool muse_notes_unsaved(void);
+/* The part of that after the recording ended. */
+bool muse_notes_saving(void);
+/* When the last recording began (esp_timer time), and the samples it lost. */
+void muse_notes_last_start(int64_t *began_us, size_t *dropped);
+
 /* ---- For the rest of the firmware, on any board ---- */
 
 #if CONFIG_MUSE_DICTAPHONE

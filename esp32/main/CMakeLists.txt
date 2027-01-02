@@ -78,6 +78,9 @@ endif()
 
 if(CONFIG_MUSE_ENABLED)
     list(APPEND GADGET_SRCS "muse_glue.c")
+    if(CONFIG_MUSE_BLE_SPIKE)
+        list(APPEND GADGET_SRCS "ble_spike.c")
+    endif()
 endif()
 
 if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING)

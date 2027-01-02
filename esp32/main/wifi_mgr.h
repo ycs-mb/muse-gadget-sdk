@@ -47,6 +47,14 @@ bool wifi_mgr_get_connected_channel(uint8_t *channel);
 
 void wifi_mgr_disconnect(void);
 
+#if CONFIG_MUSE_BLE_SPIKE
+// SPIKE: stops the radio (and, with deinit, frees the driver), then brings it
+// back unjoined. Call both from one task, off first, on even if off failed
+// after ESP_ERR_TIMEOUT was ruled out.
+esp_err_t wifi_mgr_radio_off(bool deinit);
+esp_err_t wifi_mgr_radio_on(bool init);
+#endif
+
 bool wifi_mgr_is_connected(void);
 
 // While wifi_mgr_connect() is joining a network, copies its name out and

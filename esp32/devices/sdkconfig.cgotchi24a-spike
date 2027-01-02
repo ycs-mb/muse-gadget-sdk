@@ -1,0 +1,6 @@
+# SPIKE ONLY (CGOTCHI-24A), not for a release. Load last, after
+# sdkconfig.muse-cheeko-gotchi-v2-release, so that memory is as on a release.
+# Unsigned: it can only be written over USB, never installed as an update.
+CONFIG_MUSE_BLE_SPIKE=y
+# The Update button would not find a signature to trust here, so leave it out.
+CONFIG_HOMEHUB_OTA_RELEASE_URL=""

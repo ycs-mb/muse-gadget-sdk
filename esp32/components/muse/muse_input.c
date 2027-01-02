@@ -606,8 +606,22 @@ static void set_face(const char *name)
  * Console-only commands; false for setup commands. Their buffers are taken
  * per command: without PSRAM, static ones would hold internal RAM for good.
  */
+#if CONFIG_MUSE_BLE_SPIKE
+static bool (*s_spike)(const char *line);
+
+void muse_input_spike_commands(bool (*handler)(const char *line))
+{
+    s_spike = handler;
+}
+#endif
+
 static bool console_command(char *line, bool whole)
 {
+#if CONFIG_MUSE_BLE_SPIKE
+    if (!strncmp(line, "spike", 5)) {
+        return s_spike && s_spike(line + 5);
+    }
+#endif
     if (!strcmp(line, "status")) {
         size_t cap = 1024;   /* long SSID, host and VM names escaped: past 512 */
         char *json = heap_caps_malloc(cap, MUSE_BIG_CAPS);
@@ -751,7 +765,12 @@ esp_err_t muse_input_start(QueueHandle_t queue)
         return ESP_FAIL;
     }
     /* Bench-test and setup console; the input still works if it can't start. */
-    xTaskCreateWithCaps(serial_task, "muse_serial", 3584, NULL, 5, NULL, MUSE_FLASH_STACK_CAPS);
+#if CONFIG_MUSE_BLE_SPIKE
+#define SERIAL_STACK 6144   /* its commands scan numbers and write settings */
+#else
+#define SERIAL_STACK 3584
+#endif
+    xTaskCreateWithCaps(serial_task, "muse_serial", SERIAL_STACK, NULL, 5, NULL, MUSE_FLASH_STACK_CAPS);
     return ESP_OK;
 }
 

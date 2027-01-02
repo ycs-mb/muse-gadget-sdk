@@ -77,6 +77,7 @@ static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
 static volatile bool s_loopback;
 static volatile bool s_mp3test;
+static volatile bool s_blocked;   /* muse_voice_block() */
 static bool s_pending_lock;   /* a lock tap interrupted the reply: record locked next */
 
 /*
@@ -974,7 +975,7 @@ static void voice_task(void *arg)
             }
             /* The 20 ms read paces this loop. */
             idle_capture();
-            if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
+            if (xQueueReceive(s_queue, &ev, 0) != pdTRUE || s_blocked) {
                 continue;
             }
             muse_state_poke();
@@ -1092,6 +1093,18 @@ void muse_voice_request_mp3test(void)
 bool muse_voice_resting(void)
 {
     return s_resting;
+}
+
+/* Unlike muse_voice_notes_waiting(), for as long as it's there: that one gives
+ * up after HELD_KEEP_US, but the audio stays in RAM until it's sent or dropped. */
+bool muse_voice_holds_audio(void)
+{
+    return s_held_count > 0 || s_rec;
+}
+
+void muse_voice_block(bool block)
+{
+    s_blocked = block;
 }
 
 bool muse_voice_notes_waiting(void)

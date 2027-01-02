@@ -19,6 +19,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_err.h"
+
 typedef void (*ble_provision_cb)(const char *ssid, const char *password,
                                  const char *access_token,
                                  const char *refresh_token,
@@ -60,7 +62,16 @@ void ble_server_set_companion(const ble_companion_t *companion);
 void ble_server_set_companion_advertising(bool enabled);
 bool ble_server_is_started(void);
 
-void ble_server_start(const char *device_name, const ble_callbacks_t *cb);
+// Not ESP_OK: Bluetooth couldn't get its memory, and nothing was started.
+esp_err_t ble_server_start(const char *device_name, const ble_callbacks_t *cb);
+
+#if CONFIG_MUSE_BLE_SPIKE
+// SPIKE: stops Bluetooth so that it can be started again.
+esp_err_t ble_server_stop(void);
+// SPIKE, before a start: advertise only the notes service, to nobody in particular.
+void ble_server_set_spike(bool on);
+bool ble_server_is_advertising(void);
+#endif
 void ble_server_begin_advertising(void);
 void ble_server_stop_advertising(bool disconnect_client);
 
