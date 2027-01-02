@@ -1,5 +1,6 @@
 #!/bin/bash
-# Install on Mac as limited 'sheldon' user. No admin. Run only after Yash approval.
+# Install on a Mac, in the account that runs this. No admin. To take over notes
+# that another account on the same Mac receives, run move_from_account.py instead.
 # HTTPS by default: generates a self-signed cert (SAN: <host>.local, localhost,
 # 127.0.0.1) if missing, serves on port 8443, installs BOTH the receiver and
 # the transcription worker LaunchAgents, and health-checks over HTTPS with
@@ -11,13 +12,14 @@ DEST="$HOME/dictaphone-receiver"
 CFG_DIR="$HOME/.config/dictaphone"
 CERT="$CFG_DIR/cert.pem"
 KEY="$CFG_DIR/key.pem"
-NOTES_DIR="$HOME/SheldonExchange/notes"
-DIGEST_DIR="$HOME/SheldonExchange/notes-digest"
+# Not in Documents, Desktop or Downloads: macOS keeps background services out of those.
+DIGEST_DIR="$HOME/CGotchiNotes"
+NOTES_DIR="$DIGEST_DIR/incoming"
 HOST_LOCAL="$(hostname -s).local"
 
-mkdir -p "$DEST" "$CFG_DIR" "$NOTES_DIR" "$DIGEST_DIR" \
-  "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-chmod 700 "$DEST" "$CFG_DIR" "$NOTES_DIR" "$DIGEST_DIR"
+# The services make the note folders, wherever the config puts them.
+mkdir -p "$DEST" "$CFG_DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+chmod 700 "$DEST" "$CFG_DIR"
 cp "$SRC/receiver.py" "$SRC/transcribe_digest.py" "$SRC/note_ledger.py" "$DEST/"
 chmod 700 "$DEST/receiver.py" "$DEST/transcribe_digest.py" "$DEST/note_ledger.py"
 
@@ -80,26 +82,46 @@ os.replace(tmp, cfg_path)
 os.chmod(cfg_path, 0o600)
 PY
 
-# --- LaunchAgents: receiver + supervised transcription worker. ---
-for name in receiver worker; do
-  plist="$HOME/Library/LaunchAgents/com.sheldon.dictaphone-$name.plist"
-  sed "s|__HOME__|$HOME|g" "$SRC/com.sheldon.dictaphone-$name.plist.template" > "$plist"
+# --- LaunchAgents: supervised transcription worker, then the receiver, so that
+# --- no note is accepted by an install that is about to fail. ---
+GUI="gui/$(id -u)"
+start_agent() {  # label plist
+  if launchctl print "$GUI" >/dev/null 2>&1; then
+    launchctl bootout "$GUI/$1" 2>/dev/null || true
+    launchctl enable "$GUI/$1"
+    for attempt in 1 2 3 4 5; do  # bootout can still be finishing
+      launchctl bootstrap "$GUI" "$2" 2>/dev/null && return 0
+      sleep 1
+    done
+  else  # no desktop session, e.g. an account used over SSH only
+    launchctl unload "$2" 2>/dev/null || true
+    launchctl load "$2"
+  fi
+}
+for name in worker receiver; do
+  label="com.cgotchi.dictaphone-$name"
+  plist="$HOME/Library/LaunchAgents/$label.plist"
+  sed "s|__HOME__|$HOME|g" "$SRC/$label.plist.template" > "$plist"
   chmod 644 "$plist"
-  launchctl unload "$plist" 2>/dev/null || true
-  launchctl load "$plist"
+  start_agent "$label" "$plist" || true
+  sleep 2  # long enough for a bad config to end it
+  program="$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["ProgramArguments"][1])' "$plist")"
+  if ! pgrep -U "$(id -u)" -f "$program" >/dev/null; then
+    echo "$label is not running — check ~/Library/Logs/dictaphone-$name.log" >&2
+    exit 1
+  fi
 done
 
 # --- HTTPS health check with cert verification; install fails if it fails. ---
-PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port",8443))' "$CFG_DIR/config.json")"
-HEALTH_CERT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tls_cert"])' "$CFG_DIR/config.json")"
+PORT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$CFG_DIR/config.json")"
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
-  if curl -fsS --cacert "$HEALTH_CERT" "https://127.0.0.1:$PORT/health"; then
+  if bash "$SRC/health.sh" "$CFG_DIR/config.json"; then
     echo
     echo "Installed. Receiver: https://$HOST_LOCAL:$PORT/notes (health verified via HTTPS + cacert)."
-    echo "Worker: com.sheldon.dictaphone-worker (transcribe -> digest + outbox.jsonl for side-chat posting)."
+    echo "Worker: com.cgotchi.dictaphone-worker (transcribe -> digest + outbox.jsonl for side-chat posting)."
     exit 0
   fi
   sleep 1
 done
-echo "HTTPS health check FAILED for https://127.0.0.1:$PORT/health — check ~/Library/Logs/dictaphone-receiver.log" >&2
+echo "HTTPS health check FAILED on port $PORT — check ~/Library/Logs/dictaphone-receiver.log" >&2
 exit 1

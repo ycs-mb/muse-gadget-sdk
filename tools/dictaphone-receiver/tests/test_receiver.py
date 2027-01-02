@@ -1,5 +1,6 @@
 import json, os, plistlib, ssl, subprocess, sys, tempfile, time
 import urllib.request, urllib.error
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -220,20 +221,33 @@ def test_tls_rules_and_https():
 def test_install_and_templates():
     install = (ROOT / "install.sh").read_text()
     subprocess.run(["bash", "-n", str(ROOT / "install.sh")], check=True)
-    for needle in ("8443", "openssl req -x509", "--cacert", "https://127.0.0.1",
-                   "dictaphone-$name", "for name in receiver worker",
+    for needle in ("8443", "openssl req -x509", "health.sh",
+                   "dictaphone-$name", "for name in worker receiver",
                    "note_ledger.py", "chmod 600"):
         assert needle in install, needle
-    assert "http://127.0.0.1" not in install, "health check must not be cleartext"
-    for name, label in (("receiver", "com.sheldon.dictaphone-receiver"),
-                        ("worker", "com.sheldon.dictaphone-worker")):
-        raw = (ROOT / f"com.sheldon.dictaphone-{name}.plist.template").read_bytes()
-        plist = plistlib.loads(raw.replace(b"__HOME__", b"/Users/sheldon"))
+    health = (ROOT / "health.sh").read_text()
+    subprocess.run(["bash", "-n", str(ROOT / "health.sh")], check=True)
+    assert "--cacert" in health and "http://" not in install + health, "health check must not be cleartext"
+    assert len(list(ROOT.glob("*.plist.template"))) == 2, "one template per service"
+    for name, label in (("receiver", "com.cgotchi.dictaphone-receiver"),
+                        ("worker", "com.cgotchi.dictaphone-worker")):
+        raw = (ROOT / f"com.cgotchi.dictaphone-{name}.plist.template").read_bytes()
+        # plistlib keeps the last of two equal keys without a word, so a merge that
+        # leaves a key twice must be caught in the XML.
+        for d in ET.fromstring(raw).iter("dict"):
+            keys = [k.text for k in d.findall("key")]
+            assert len(keys) == len(set(keys)), f"{name} template has a key twice: {keys}"
+        plist = plistlib.loads(raw.replace(b"__HOME__", b"/Users/someone"))
         assert plist["Label"] == label, plist
         assert plist["RunAtLoad"] is True and plist["KeepAlive"] is True, plist
-    worker = plistlib.loads((ROOT / "com.sheldon.dictaphone-worker.plist.template")
-                            .read_bytes().replace(b"__HOME__", b"/Users/sheldon"))
+    worker = plistlib.loads((ROOT / "com.cgotchi.dictaphone-worker.plist.template")
+                            .read_bytes().replace(b"__HOME__", b"/Users/someone"))
     assert "--watch" in worker["ProgramArguments"], worker
+    # launchd's default PATH has no Homebrew folder; without it the worker can't
+    # find whisper, or the ffmpeg that whisper calls.
+    path = worker["EnvironmentVariables"].get("PATH", "").split(":")
+    for folder in ("/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        assert folder in path, f"worker PATH lacks {folder}: {path}"
     # Finding 7: constant-time auth compare.
     assert "hmac.compare_digest" in (ROOT / "receiver.py").read_text()
     print("install/template tests PASS")
@@ -279,7 +293,8 @@ def test_install_simulated():
         (stub_bin / "launchctl").write_text("#!/bin/sh\nexit 0\n")
         (stub_bin / "curl").write_text(
             f"#!/bin/sh\necho \"$@\" >> {curl_log}\necho '{{\"status\":\"ok\"}}'\n")
-        for f in ("launchctl", "curl"):
+        (stub_bin / "pgrep").write_text("#!/bin/sh\nexit 0\n")
+        for f in ("launchctl", "curl", "pgrep"):
             os.chmod(stub_bin / f, 0o755)
         env = base_env(HOME=str(home),
                        PATH=f"{stub_bin}:{os.environ['PATH']}")
@@ -288,12 +303,14 @@ def test_install_simulated():
         assert r.returncode == 0, r.stdout + r.stderr
         cfg = json.loads((home / ".config/dictaphone/config.json").read_text())
         assert cfg["port"] == 8443 and cfg["host"] == "0.0.0.0", cfg
+        assert cfg["digest_dir"] == str(home / "CGotchiNotes"), cfg
+        assert cfg["dir"] == str(home / "CGotchiNotes/incoming"), cfg
         assert Path(cfg["tls_cert"]).exists() and Path(cfg["tls_key"]).exists(), cfg
         assert oct(Path(cfg["tls_key"]).stat().st_mode)[-3:] == "600"
         assert oct((home / ".config/dictaphone/config.json").stat().st_mode)[-3:] == "600"
         assert cfg["token"] and cfg["token"] not in r.stdout, "token must not be printed"
         for name in ("receiver", "worker"):
-            plist = home / f"Library/LaunchAgents/com.sheldon.dictaphone-{name}.plist"
+            plist = home / f"Library/LaunchAgents/com.cgotchi.dictaphone-{name}.plist"
             assert plist.exists(), plist
             assert plistlib.loads(plist.read_bytes())["KeepAlive"] is True
         assert (home / "dictaphone-receiver/note_ledger.py").exists()
