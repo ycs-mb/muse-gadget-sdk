@@ -1,0 +1,45 @@
+# SPIKE ONLY, NOT FOR MERGE. Builds the CGOTCHI-24A Bluetooth spike and prints
+# the settings a release really gets. Runs only on the spike's own branch.
+name: CGOTCHI-24A spike (do not merge)
+
+on:
+  push:
+    branches: [ycs-duet/cgotchi24a-ble-spike-0og3xk]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-settings:
+    name: Settings of the release profile
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.1
+    defaults:
+      run:
+        shell: bash
+        working-directory: esp32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve
+        env:
+          DEFAULTS: sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-cheeko-gotchi;devices/sdkconfig.muse-cheeko-gotchi-v2;devices/sdkconfig.muse-cheeko-gotchi-v2-release
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -B build-release -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-release/sdkconfig \
+            -DSDKCONFIG_DEFAULTS="$DEFAULTS" reconfigure > /dev/null
+          grep -qx 'CONFIG_GADGET_SDK_TOKEN=""' build-release/sdkconfig
+      - name: Settings that decide R1 and R5
+        run: |
+          grep -E '^(# )?CONFIG_(BT_|ESP_COEX|PM_|FREERTOS_USE_TICKLESS|BOOTLOADER_APP|ESP_WIFI|SPIRAM|MUSE|HOMEHUB|HEAP_|ESP_SYSTEM|ESP_COREDUMP|ESP_PHY|SECURE_|PARTITION|COMPILER_OPT|ESP_INT_WDT|ESP_TASK_WDT|MBEDTLS_.*(MEM|HARDWARE)|LWIP_(TCP|UDP|MAX|TCPIP)|ESP_ERR|NVS_|RTC_CLK)' \
+            build-release/sdkconfig
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-sdkconfig
+          path: esp32/build-release/sdkconfig
+          retention-days: 30
