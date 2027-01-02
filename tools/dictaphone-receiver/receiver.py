@@ -45,7 +45,7 @@ def load_config():
         cfg = json.loads(Path(p).read_text())
     return {
         "token": os.environ.get("DICTAPHONE_TOKEN", cfg.get("token", "")),
-        "dir": Path(os.environ.get("DICTAPHONE_DIR", cfg.get("dir", "~/SheldonExchange/notes"))).expanduser(),
+        "dir": Path(os.environ.get("DICTAPHONE_DIR", cfg.get("dir", "~/CGotchiNotes/incoming"))).expanduser(),
         "port": int(os.environ.get("DICTAPHONE_PORT", cfg.get("port", 8443))),
         "host": os.environ.get("DICTAPHONE_HOST", cfg.get("host", "0.0.0.0")),
         "tls_cert": os.environ.get("DICTAPHONE_TLS_CERT", cfg.get("tls_cert", "")),
