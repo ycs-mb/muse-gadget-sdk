@@ -131,7 +131,8 @@ jobs:
           cp build/muse-gadget.elf out/cgotchi24a-spike.elf
           cp build/sdkconfig out/cgotchi24a-spike.sdkconfig
           cp tools/spike24a/gotchi_spike.py out/
-          cd out && sha256sum * | tee SHA256SUMS
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          python tests/spike24a_rehearsal.py out "python -m esptool"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cgotchi24a-spike
